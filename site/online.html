@@ -12,9 +12,11 @@ button,input,select{font:inherit;padding:8px 12px;border-radius:8px;border:1px s
 #hud{position:fixed;left:10px;top:10px;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
 #ov{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;background:#000a;z-index:20;text-align:center}
 .av{font-size:26px;cursor:pointer;padding:2px 6px;border-radius:8px}.av.on{background:#ffb30055}
-</style></head><body>
+.rdy{margin:8px 0;font-size:15px}.ok{color:#4ade80;font-weight:700}.wait{opacity:.7}button{touch-action:manipulation}button:disabled{opacity:.45;cursor:not-allowed}
+button.rdyoff{background:#2e7d32;font-size:18px;min-height:48px;min-width:170px}button.rdyon{background:#1b5e20;border:2px solid #4ade80;font-size:18px;min-height:48px;min-width:170px}.me{outline:2px solid #ffb30088}</style></head><body>
 <div id="top"><b>ARENA 32 ONLINE</b><a href="index.html">← Jogo offline</a><span id="who"></span><button class="g hide" id="blogout">Sair da conta</button></div>
 <div id="toast"></div>
+<div id="ver" style="position:fixed;right:8px;bottom:4px;opacity:.55;font-size:11px;z-index:5"></div>
 <div id="warn" class="card hide"></div>
 
 <div id="auth" class="card hide">
@@ -40,47 +42,71 @@ button,input,select{font:inherit;padding:8px 12px;border-radius:8px;border:1px s
 <div id="room" class="card hide"></div>
 <div id="game" class="hide"><canvas id="cv"></canvas><div id="hud"></div><div id="ov"></div></div>
 
-<script src="config.js"></script>
-<script src="world.js"></script>
-<script src="net.js"></script>
+<script src="config.js?v=3"></script>
+<script src="world.js?v=3"></script>
+<script src="minimaps.js?v=3"></script>
+<script src="net.js?v=3"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script>
 const $ = id => document.getElementById(id), CFG = window.A32CFG || {};
 const KEYS = ['a32s', 'a32', 'a32f', 'a32k', 'a32h', 'a32c', 'a32m', 'a32q', 'a32n', 'a32m2'];   // dados do jogo offline que vão para a nuvem
 const AV = ['😀', '😎', '🤠', '👽', '🤖', '🐱', '🐶', '🦊'];
-let sb = null, net = null, prof = null, room = null, match = null, friends = [], onlineIds = [], timers = [], keys = {}, aim = 0, firing = false, joy = { x: 0, z: 0 };
+let lastToken = '', connecting = false, sb = null, net = null, prof = null, room = null, match = null, friends = [], onlineIds = [], timers = [], keys = {}, aim = 0, firing = false, joy = { x: 0, z: 0 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const show = (...ids) => ['auth', 'home', 'room', 'game'].forEach(i => $(i).classList.toggle('hide', !ids.includes(i)));
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', 3500); }
 const local = ['localhost', '127.0.0.1'].includes(location.hostname);
 
+function setStatus(t) { const w = $('warn'); w.classList.remove('hide'); w.innerHTML = t; }
+// Se o config.js não traz as chaves PÚBLICAS do Supabase, pede ao servidor (rota /config). O Render gratuito pode estar dormindo.
+async function loadServerCfg() {
+  if ((CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY) || !CFG.WS_URL) return;
+  const base = CFG.WS_URL.replace(/^ws/, 'http').replace(/\/ws$/, '');
+  for (let i = 0; i < 12; i++) {
+    try { const r = await fetch(base + '/config', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); CFG.SUPABASE_URL = CFG.SUPABASE_URL || j.supabaseUrl || ''; CFG.SUPABASE_ANON_KEY = CFG.SUPABASE_ANON_KEY || j.supabaseAnonKey || ''; return; } } catch (e) { /* dormindo ou origem não permitida */ }
+    setStatus('Acordando o servidor… (o plano gratuito do Render pode levar até 1 minuto)'); await new Promise(r => setTimeout(r, 5000));
+  }
+}
 async function init() {
-  if (!CFG.WS_URL) { $('warn').classList.remove('hide'); $('warn').innerHTML = '<b>Servidor não configurado.</b> Edite <code>config.js</code> com o endereço do servidor multiplayer (WS_URL) e as chaves PÚBLICAS do Supabase. Veja docs/SETUP.md.'; }
+  if (!CFG.WS_URL) setStatus('<b>Servidor multiplayer não configurado.</b> Preencha <code>WS_URL</code> em <code>config.js</code> (ex.: wss://arena32-server.onrender.com/ws).');
+  else await loadServerCfg();
   if (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase) {
-    sb = supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
-    sb.auth.onAuthStateChange((ev, s) => { if (ev === 'PASSWORD_RECOVERY') { $('reset').classList.remove('hide'); show('auth'); } else if (s) onSession(s.access_token); else onOut(); });
-    const { data } = await sb.auth.getSession(); if (!data.session) show('auth');
-  } else { $('warn').classList.remove('hide'); $('warn').innerHTML += '<br>Supabase não configurado: login por e-mail/Google indisponível.'; show('auth'); }
+    sb = supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, { auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+    $('warn').classList.add('hide');
+    sb.auth.onAuthStateChange((ev, s) => { if (ev === 'PASSWORD_RECOVERY') { $('reset').classList.remove('hide'); show('auth'); } else if (ev === 'SIGNED_IN' && s) onSession(s.access_token); else if (ev === 'SIGNED_OUT') onOut(); });
+    const { data } = await sb.auth.getSession();
+    if (data.session) onSession(data.session.access_token);
+    else { show('auth'); if (new URLSearchParams(location.search).get('login') === 'google') { history.replaceState(null, '', location.pathname); $('bgo').click(); } } // vindo do botão "Entrar com Google" do jogo
+  } else {
+    setStatus('<b>Login indisponível:</b> faltam <code>SUPABASE_URL</code> e <code>SUPABASE_ANON_KEY</code> (chaves PÚBLICAS, nunca a service_role). Coloque-as em <code>config.js</code> ou defina <code>SUPABASE_ANON_KEY</code> nas variáveis do servidor no Render.'); show('auth');
+  }
   if (local && CFG.WS_URL) $('bguest').classList.remove('hide');
 }
 $('bin').onclick = async () => { if (!sb) return toast('Supabase não configurado'); const { error } = await sb.auth.signInWithPassword({ email: $('em').value.trim(), password: $('pw').value }); if (error) toast(error.message); };
 $('bup').onclick = async () => { if (!sb) return toast('Supabase não configurado'); if ($('pw').value.length < 8) return toast('Senha com pelo menos 8 caracteres'); const { error } = await sb.auth.signUp({ email: $('em').value.trim(), password: $('pw').value, options: { emailRedirectTo: location.origin + location.pathname } }); toast(error ? error.message : 'Conta criada. Confirme o e-mail se o Supabase pedir.'); };
-$('bgo').onclick = async () => { if (!sb) return toast('Supabase não configurado'); const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } }); if (error) toast(error.message); };
+$('bgo').onclick = async () => { if (!sb) return toast('Supabase não configurado'); const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } }); if (error) toast(error.message + ' — confira se o provedor Google está ativado no Supabase'); };
 $('brs').onclick = async () => { if (!sb) return toast('Supabase não configurado'); const { error } = await sb.auth.resetPasswordForEmail($('em').value.trim(), { redirectTo: location.origin + location.pathname }); toast(error ? error.message : 'Enviamos um e-mail para recuperar a senha'); };
 $('bnp').onclick = async () => { const { error } = await sb.auth.updateUser({ password: $('np').value }); toast(error ? error.message : 'Senha alterada'); if (!error) $('reset').classList.add('hide'); };
 $('blogout').onclick = async () => { if (sb) await sb.auth.signOut(); onOut(); };
 $('bguest').onclick = () => onSession('guest:Teste' + Math.floor(Math.random() * 900 + 100));
 
 async function onSession(token) {
+  if (connecting || (net && net.ready)) return; connecting = true; lastToken = token;
   try {
-    net = new A32Net(CFG.WS_URL); await net.connect(token); bindNet();
+    setStatus('Conectando ao servidor multiplayer…'); const n = new A32Net(CFG.WS_URL);
+    await n.connectRetry(token, { tries: 14, gap: 5000, onStatus: i => { if (i > 0) setStatus('Acordando o servidor… tentativa ' + (i + 1) + ' de 14 (o Render gratuito pode levar até 1 minuto)'); } });
+    net = n; bindNet(); $('warn').classList.add('hide');
     if (sb && !token.startsWith('guest:')) { await loadProfile(); await pullSave(); }
     else prof = { nickname: net.user.name, player_code: '-----', avatar: 'a1', level: 1, coins: 0, nickname_set: true, guest: true };
+    try { localStorage.setItem('a32p', JSON.stringify({ n: prof.nickname, c: prof.player_code })); } catch (e) { }
     $('who').textContent = prof.nickname + ' #' + prof.player_code; $('blogout').classList.remove('hide');
-    renderProfile(); show('home'); timers.push(setInterval(() => { net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); }, 15000)); listFriends();
-  } catch (e) { toast('Falha ao conectar: ' + e.message); show('auth'); }
+    renderProfile(); show('home'); $('ver').textContent = 'online.html v3 · servidor v' + (net.srvVer || '?'); { const rj = new URLSearchParams(location.search).get('room'); if (rj) net.send({ t: 'room_rejoin', code: rj.toUpperCase() }); } // volta da partida 3D timers.push(setInterval(() => { net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); }, 15000)); listFriends();
+  } catch (e) {
+    net = null; const bad = /inválido/i.test(e.message);
+    setStatus('<b>Não foi possível entrar no multiplayer:</b> ' + esc(e.message) + '<br>' + (bad ? 'O servidor recusou o login: confira <code>SUPABASE_URL</code> (e <code>SUPABASE_JWT_SECRET</code> se o seu projeto usa HS256) nas variáveis do Render.' : 'Confira: (1) o serviço no Render está "Live"; (2) <code>ALLOWED_ORIGINS</code> no Render contém <code>' + esc(location.origin) + '</code>; (3) <code>WS_URL</code> começa com <code>wss://</code>.')); show('auth');
+  } finally { connecting = false; }
 }
-function onOut() { timers.forEach(clearInterval); timers = []; if (net) net.close(); net = null; prof = null; room = null; $('blogout').classList.add('hide'); $('who').textContent = ''; show('auth'); }
+function onOut() { timers.forEach(clearInterval); timers = []; if (net) net.close(); net = null; prof = null; room = null; connecting = false; try { localStorage.removeItem('a32p'); } catch (e) { } $('blogout').classList.add('hide'); $('who').textContent = ''; show('auth'); }
 
 async function loadProfile() {
   const { data: u } = await sb.auth.getUser();
@@ -140,13 +166,48 @@ $('bfs').onclick = async () => {
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => net.createRoom(b.dataset.mode));
 $('bjoin').onclick = () => net.join($('code').value);
 const MN = { br: 'Battle Royale', x1: 'X1', '2x2': '2X2' };
-function renderRoom() {
+function renderRoomBR() {
   const r = room, me = net.user.id, lead = r.leader === me;
   $('room').innerHTML = '<b>Sala ' + MN[r.mode] + '</b> · código <b style="font-size:22px;letter-spacing:3px">' + r.code + '</b> · ' + r.members.length + '/' + r.max + ' jogadores reais' + (r.mode === 'br' ? ' (bots completam até 32)' : ' (sem bots)')
     + r.members.map(m => '<div class="m"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.id === me ? ' (você)' : '') + (r.mode !== 'br' ? ' · Equipe ' + (m.team === 0 ? 'A' : 'B') : '') + '</span><span>' + (m.id === me && r.mode !== 'br' ? '<button class="g" data-team="' + (1 - m.team) + '">Trocar lado</button>' : '') + '</span></div>').join('')
     + '<div class="row">' + (lead ? '<button id="bstart">Iniciar partida</button>' : '<span>Aguardando o líder iniciar…</span>') + '<button class="g" id="bleave">Sair da sala</button></div><div id="cdn"></div><div id="fl2"></div>';
   document.querySelectorAll('[data-team]').forEach(b => b.onclick = () => net.team(Number(b.dataset.team)));
   if ($('bstart')) $('bstart').onclick = () => net.start(); $('bleave').onclick = () => net.leave();
+  renderFriends();
+}
+const ST = { lobby: 'Aguardando jogadores', loading: 'Carregando o jogo 3D…', playing: 'Em partida', ended: 'Partida terminada' };
+function goGame(code) { if (!code) return; try { sessionStorage.setItem('a32tok', lastToken); } catch (e) { } location.href = 'index.html?mp=' + code; } // o jogo 3D reentra na sala com a mesma conta
+function mapPrev(cv, id) {
+  const m = A32Mini.MAPS[id], g = cv.getContext('2d'), k = Math.min(cv.width / m.w, cv.height / m.d), ox = (cv.width - m.w * k) / 2, oz = (cv.height - m.d * k) / 2;
+  g.fillStyle = '#10162a'; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = { urban: '#5a5f66', industrial: '#777c82', forest: '#4f8f45' }[m.theme]; g.fillRect(ox, oz, m.w * k, m.d * k);
+  const col = { bld: '#455a64', wh: '#37474f', ctn: '#d32f2f', ctn2: '#1976d2', tree: '#1b5e20', rock: '#757575', log: '#6b4423', wall: '#b0b3b8', crate: '#8d6e63' };
+  m.obs.forEach(o => { g.fillStyle = col[o.t] || '#999'; g.fillRect(ox + (o.x + m.hx - o.w / 2) * k, oz + (o.z + m.hz - o.d / 2) * k, Math.max(2, o.w * k), Math.max(2, o.d * k)); });
+  [['#4da3ff', 0], ['#ff5252', 1]].forEach(([c, t]) => m.spawns[t].forEach(s => { g.fillStyle = c; g.beginPath(); g.arc(ox + (s.x + m.hx) * k, oz + (s.z + m.hz) * k, 5, 0, 6.3); g.fill(); }));
+  g.fillStyle = '#fff'; g.font = '12px system-ui'; g.fillText(m.name + ' · azul = equipe A (esquerda) · vermelho = equipe B (direita)', 6, cv.height - 6);
+}
+function renderRoom() { if (room.duel) renderRoomDuel(); else renderRoomBR(); }
+function renderRoomDuel() {
+  const r = room, me = net.user.id, lead = r.leader === me, mine = r.members.find(m => m.id === me) || {}, Wp = A32Mini.WEAPONS, ed = r.status === 'lobby', dis = lead && ed ? '' : ' disabled';
+  const total = r.members.length, ready = r.members.filter(m => m.ready).length, enough = total === r.max, all = enough && ready === total && r.members.every(m => m.connected);
+  const need = !enough ? 'Faltam ' + (r.max - total) + ' jogador(es) entrarem na sala' : ready < total ? 'Aguardando ' + (total - ready) + ' jogador(es) ficarem prontos' : 'Todos prontos!';
+  $('room').innerHTML = '<b>Sala ' + MN[r.mode] + '</b> · código <b style="font-size:22px;letter-spacing:3px">' + r.code + '</b> · ' + total + '/' + r.max + ' jogadores reais (sem bots) · <b>' + ST[r.status] + '</b>'
+    + '<div class="row"><canvas id="mprev" width="300" height="190" style="border-radius:8px;border:1px solid #fff3"></canvas><div>'
+    + '<div>Mapa: <select id="rmap"' + dis + '>' + [1, 2, 3].map(i => '<option value="' + i + '"' + (r.settings.map === i ? ' selected' : '') + '>' + A32Mini.DEFS[i].name + '</option>').join('') + '</select></div>'
+    + '<div class="row">Rounds: <select id="rrd"' + dis + '>' + [1, 2, 3, 4, 5, 6, 7].map(i => '<option value="' + i + '"' + (r.settings.rounds === i ? ' selected' : '') + '>' + i + '</option>').join('') + '</select> <small>(vence quem ganhar a maioria; empate em número par vai para desempate)</small></div>'
+    + (lead ? '<small>Se você mudar mapa ou rounds, todos precisam marcar PRONTO de novo.</small>' : '<small>Só o líder muda mapa e rounds.</small>') + '<div class="row">Sua arma: <select id="rwp"' + (ed ? '' : ' disabled') + '>' + Wp.map((w, i) => '<option value="' + i + '"' + (mine.weapon === i ? ' selected' : '') + '>' + w.n + '</option>').join('') + '</select></div></div></div>'
+    + '<div class="rdy"><b>Prontos: ' + ready + '/' + r.max + '</b> · ' + need + '</div>'
+    + r.members.map(m => '<div class="m' + (m.id === me ? ' me' : '') + '"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.id === me ? ' (você)' : '') + ' · Equipe ' + (m.team === 0 ? 'A' : 'B') + ' · ' + esc(Wp[m.weapon].n) + (m.connected ? '' : ' · desconectado') + '</span><span>' + (m.ready ? '<span class="ok">✅ PRONTO</span>' : '<span class="wait">⏳ aguardando</span>') + (m.id === me && ed ? ' <button class="g" data-team="' + (1 - m.team) + '">Trocar de lado</button>' : '') + '</span></div>').join('')
+    + '<div class="row">' + (ed ? '<button id="bready" class="' + (mine.ready ? 'rdyon' : 'rdyoff') + '">' + (mine.ready ? '✅ PRONTO (toque para cancelar)' : '✔ PRONTO') + '</button>' : '')
+    + (lead && ed ? '<button id="bstart"' + (all ? '' : ' disabled') + '>Iniciar partida</button><small>' + (all ? 'Todos prontos: pode iniciar!' : 'O início libera quando todos marcarem PRONTO.') + '</small>' : '')
+    + (!lead && ed ? '<small>' + (all ? 'Todos prontos: aguardando o líder iniciar…' : 'Marque PRONTO. O líder inicia quando todos estiverem prontos.') + '</small>' : '')
+    + (r.status === 'ended' ? '<button id="blobby">Reabrir sala (voltar ao lobby)</button>' : '') + (r.status === 'playing' ? '<button id="bgoto">Voltar para a partida</button>' : '') + '<button class="g" id="bleave">Sair da sala</button></div><div id="cdn"></div><div id="fl2"></div>';
+  mapPrev($('mprev'), r.settings.map);
+  const send = () => net.send({ t: 'settings', map: Number($('rmap').value), rounds: Number($('rrd').value) });
+  $('rmap').onchange = () => { send(); mapPrev($('mprev'), Number($('rmap').value)); }; $('rrd').onchange = send; $('rwp').onchange = () => net.send({ t: 'weapon', w: Number($('rwp').value) });
+  document.querySelectorAll('[data-team]').forEach(b => b.onclick = () => net.team(Number(b.dataset.team)));
+  if ($('bready')) $('bready').onclick = () => { net.send({ t: 'ready', r: !mine.ready }); $('bready').disabled = true; setTimeout(() => { if ($('bready')) $('bready').disabled = false; }, 1500); }; // a resposta do servidor redesenha a sala para todos
+  if ($('bstart')) $('bstart').onclick = () => net.start();
+  if ($('blobby')) $('blobby').onclick = () => net.send({ t: 'to_lobby' }); if ($('bgoto')) $('bgoto').onclick = () => goGame(r.code); $('bleave').onclick = () => net.leave();
   renderFriends();
 }
 function bindNet() {
@@ -158,6 +219,7 @@ function bindNet() {
   net.on('invited', m => { if (confirm(m.from.name + ' convidou você para ' + MN[m.mode] + '. Entrar?')) net.join(m.code); });
   net.on('countdown', m => { if ($('cdn')) $('cdn').innerHTML = '<h2>Começa em ' + m.n + '…</h2>'; });
   net.on('start', startMatch);
+  net.on('goto', m => goGame(m.code)); net.on('dstart', () => goGame(room ? room.code : ''));
   net.on('snap', onSnap);
   net.on('end', onEnd);
   net.on('rematch', m => { $('ov').innerHTML += '<div>Revanche: ' + m.votes + '/' + m.need + '</div>'; });

@@ -10,13 +10,24 @@
       ws.onopen = function () { ws.send(JSON.stringify({ t: 'auth', token: token })); };
       ws.onmessage = function (e) {
         var m; try { m = JSON.parse(e.data); } catch (x) { return; }
-        if (m.t === 'ready') { self.ready = true; self.user = m.user; done = true; res(m.user); }
+        if (m.t === 'ready') { self.ready = true; self.user = m.user; self.srvVer = m.ver; done = true; res(m.user); }
         if (m.t === 'err' && !self.ready && !done) { done = true; rej(new Error(m.msg)); }
         self.emit(m.t, m);
       };
       ws.onclose = function (e) { self.ready = false; if (!done) { done = true; rej(new Error('conexão fechada')); } self.emit('close', e); };
       ws.onerror = function () { if (!done) { done = true; rej(new Error('não foi possível conectar ao servidor')); } };
     });
+  };
+  // Render (plano gratuito) "dorme" sem uso: a 1ª conexão pode levar ~1 min. Acorda o servidor e tenta de novo.
+  Net.prototype.wake = function () { try { var u = this.url.replace(/^ws/, 'http').replace(/\/ws$/, '/health'); fetch(u, { mode: 'no-cors', cache: 'no-store' }).catch(function () { }); } catch (e) { } };
+  Net.prototype.connectRetry = async function (token, o) {
+    o = o || {}; var tries = o.tries || 12, gap = o.gap == null ? 5000 : o.gap, last;
+    for (var i = 0; i < tries; i++) {
+      if (o.onStatus) o.onStatus(i); this.wake();
+      try { return await this.connect(token); }
+      catch (e) { last = e; if (/inválido|expired/i.test(e.message)) throw e; await new Promise(function (r) { setTimeout(r, gap); }); }
+    }
+    throw last || new Error('sem resposta do servidor');
   };
   Net.prototype.send = function (o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); };
   Net.prototype.createRoom = function (mode) { this.send({ t: 'room_create', mode: mode }); };

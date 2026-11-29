@@ -1,11 +1,13 @@
 {
   "name": "arena32",
   "private": true,
-  "description": "ARENA 32 - jogo + servidor multiplayer (sem dependências npm)",
-  "engines": { "node": ">=22" },
+  "description": "ARENA 32 - jogo + servidor multiplayer (sem depend\u00eancias npm)",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server/server.js",
-    "test": "node server/test/run.js && node server/test/net.js && node server/test/client-smoke.js",
+    "test": "node server/test/run.js && node server/test/duel.js && node server/test/net.js && node server/test/client-smoke.js && node server/test/mp-client.js",
     "sync-world": "cp shared/world.js site/world.js"
   }
 }

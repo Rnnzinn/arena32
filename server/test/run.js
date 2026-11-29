@@ -3,6 +3,7 @@
 const assert = require('assert'), crypto = require('crypto'), http = require('http');
 const { createServer } = require('../server');
 const W = require('../../shared/world');
+const Net = require('../../site/net.js');
 
 const results = []; let fails = 0;
 const test = async (name, fn) => { try { await fn(); results.push('PASS ' + name); } catch (e) { fails++; results.push('FAIL ' + name + '\n     ' + (e && e.stack || e).toString().split('\n').slice(0, 3).join('\n     ')); } };
@@ -69,66 +70,9 @@ const step = (room, n) => { for (let i = 0; i < n; i++) room.game.step(); };
     }
   });
 
-  await test('X1: não inicia com 1 jogador, não aceita 3º, inicia com 2 reais e SEM bots', async () => {
-    const a = await new C(S.port).guest('x1a'), b = await new C(S.port).guest('x1b'), c = await new C(S.port).guest('x1c');
-    a.send({ t: 'room_create', mode: 'x1' }); const r = (await a.expect(m => m.t === 'room')).room;
-    a.send({ t: 'start' }); assert.strictEqual((await a.expect(m => m.t === 'err')).code, 'need_players');
-    b.send({ t: 'room_join', code: r.code }); const r2 = (await b.expect(m => m.t === 'room' && m.room.members.length === 2)).room;
-    assert.deepStrictEqual(r2.members.map(m => m.team).sort(), [0, 1]);
-    c.send({ t: 'room_join', code: r.code }); assert.strictEqual((await c.expect(m => m.t === 'err')).code, 'full');
-    b.send({ t: 'start' }); assert.strictEqual((await b.expect(m => m.t === 'err')).code, 'not_leader');
-    a.send({ t: 'start' }); await a.expect(m => m.t === 'countdown'); const st = await a.expect(m => m.t === 'start');
-    assert.strictEqual(st.players.length, 2); assert.ok(st.players.every(p => !p.bot)); assert.strictEqual(st.mode, 'x1');
-    [a, b, c].forEach(x => x.close()); await sleep(30);
-  });
 
-  await test('2X2: precisa de 4 reais, times 2x2, troca de lado, sem bots', async () => {
-    const cs = []; for (let i = 0; i < 4; i++) cs.push(await new C(S.port).guest('d' + i));
-    cs[0].send({ t: 'room_create', mode: '2x2' }); const code = (await cs[0].expect(m => m.t === 'room')).room.code;
-    for (let i = 1; i < 3; i++) { cs[i].send({ t: 'room_join', code }); await cs[i].expect(m => m.t === 'room' && m.room.members.length === i + 1); }
-    cs[0].send({ t: 'start' }); assert.strictEqual((await cs[0].expect(m => m.t === 'err')).code, 'need_players');
-    cs[3].send({ t: 'room_join', code }); const full = (await cs[3].expect(m => m.t === 'room' && m.room.members.length === 4)).room;
-    const t = full.members.map(m => m.team); assert.strictEqual(t.filter(x => x === 0).length, 2); assert.strictEqual(t.filter(x => x === 1).length, 2);
-    cs[0].send({ t: 'team', team: 1 }); assert.strictEqual((await cs[0].expect(m => m.t === 'err')).code, 'team_full'); // time 1 já tem 2
-    cs[0].send({ t: 'start' }); const st = await cs[0].expect(m => m.t === 'start');
-    assert.strictEqual(st.players.length, 4); assert.ok(st.players.every(p => !p.bot));
-    cs.forEach(x => x.close()); await sleep(30);
-  });
 
-  await test('X1: combate autoritativo, rodadas, vitória, placar e revanche', async () => {
-    const a = await new C(S.port).guest('ca'), b = await new C(S.port).guest('cb');
-    a.send({ t: 'room_create', mode: 'x1' }); const code = (await a.expect(m => m.t === 'room')).room.code; b.send({ t: 'room_join', code }); await b.expect(m => m.t === 'room' && m.room.members.length === 2);
-    a.send({ t: 'start' }); await a.expect(m => m.t === 'start'); await b.expect(m => m.t === 'start');
-    const room = S.rooms.rooms.get(code), g = room.game; g.world.obs = [];
-    const pa = g.get('guest_ca'), pb = g.get('guest_cb'); assert.notStrictEqual(pa.team, pb.team);
-    for (let r = 0; r < 2; r++) { // jogador A vence 2 rodadas
-      pa.x = -10; pa.z = 0; pb.x = 10; pb.z = 0; pa.hp = pb.hp = 100;
-      a.send({ t: 'in', mx: 0, mz: 0, yaw: pa.team === 0 ? -Math.PI / 2 : Math.PI / 2, fire: true }); await sleep(20);
-      if (pa.team === 1) { pa.x = 10; pb.x = -10; }
-      for (let i = 0; i < 400 && g.state === 'running' && g.rounds[pa.team] === r; i++) { g.step(); pb.hp = Math.min(pb.hp, pb.hp); }
-      assert.strictEqual(g.rounds[pa.team], r + 1, 'rodada ' + (r + 1) + ' ganha');
-      if (g.state === 'running') for (let i = 0; i < 80; i++) g.step(); // pausa entre rodadas
-    }
-    const end = await a.expect(m => m.t === 'end'); assert.strictEqual(end.result.winner, pa.team);
-    const row = end.result.rows.find(x => x.id === 'guest_ca'); assert.ok(row.won); assert.ok(row.kills >= 2); assert.ok(row.dmg >= 90);
-    assert.deepStrictEqual(end.result.rounds[pa.team], 2);
-    // revanche: os dois precisam aceitar
-    a.send({ t: 'rematch' }); await b.expect(m => m.t === 'rematch' && m.votes === 1);
-    b.send({ t: 'rematch' }); await a.expect(m => m.t === 'countdown'); const st2 = await a.expect(m => m.t === 'start'); assert.notStrictEqual(st2.seed, g.seed);
-    a.close(); b.close(); await sleep(30);
-  });
 
-  await test('mesma equipe não causa dano (fogo amigo desligado) e obstáculo bloqueia tiro', async () => {
-    const cs = []; for (let i = 0; i < 4; i++) cs.push(await new C(S.port).guest('f' + i));
-    cs[0].send({ t: 'room_create', mode: '2x2' }); const code = (await cs[0].expect(m => m.t === 'room')).room.code;
-    for (let i = 1; i < 4; i++) { cs[i].send({ t: 'room_join', code }); await cs[i].expect(m => m.t === 'room' && m.room.members.length === i + 1); }
-    cs[0].send({ t: 'start' }); await cs[0].expect(m => m.t === 'start'); const g = S.rooms.rooms.get(code).game; g.world.obs = [];
-    const me = g.players[0], mate = g.players.find(p => p !== me && p.team === me.team), foe = g.players.find(p => p.team !== me.team);
-    me.x = 0; me.z = 0; mate.x = 0; mate.z = -10; foe.x = 0; foe.z = -20; me.inp = { mx: 0, mz: 0, yaw: 0, fire: 1 };
-    step(S.rooms.rooms.get(code), 6); assert.strictEqual(mate.hp, 100, 'colega intacto'); assert.ok(foe.hp < 100, 'inimigo atrás do colega leva dano');
-    foe.hp = 100; g.world.obs = [{ x: 0, z: -15, w: 4, d: 2 }]; step(S.rooms.rooms.get(code), 6); assert.strictEqual(foe.hp, 100, 'parede bloqueia');
-    cs.forEach(x => x.close()); await sleep(30);
-  });
 
   await test('servidor limita velocidade e valida entradas (anti-teletransporte)', async () => {
     const a = await new C(S.port).guest('sp'); a.send({ t: 'room_create', mode: 'br' }); const code = (await a.expect(m => m.t === 'room')).room.code;
@@ -150,13 +94,6 @@ const step = (room, n) => { for (let i = 0; i < n; i++) room.game.step(); };
     a.close(); await sleep(30);
   });
 
-  await test('desistência: quem sai no meio do X1 perde; o outro vence', async () => {
-    const a = await new C(S.port).guest('la'), b = await new C(S.port).guest('lb');
-    a.send({ t: 'room_create', mode: 'x1' }); const code = (await a.expect(m => m.t === 'room')).room.code; b.send({ t: 'room_join', code }); await b.expect(m => m.t === 'room' && m.room.members.length === 2);
-    a.send({ t: 'start' }); await a.expect(m => m.t === 'start'); const g = S.rooms.rooms.get(code).game;
-    b.close(); await sleep(60); g.step(); const end = await a.expect(m => m.t === 'end'); assert.ok(end.result.rows.find(r => r.id === 'guest_la').won);
-    a.close(); await sleep(30);
-  });
 
   await test('líder sai e a liderança passa para outro jogador; sala vazia some', async () => {
     const a = await new C(S.port).guest('ma'), b = await new C(S.port).guest('mb');
@@ -174,30 +111,6 @@ const step = (room, n) => { for (let i = 0; i < n; i++) room.game.step(); };
     a.close(); b.close(); await sleep(30);
   });
 
-  await test('Supabase (stub): amizade verificada no convite, apelido oficial do banco e prêmio da partida enviado', async () => {
-    const A = crypto.randomUUID(), B = crypto.randomUUID(), Cc = crypto.randomUUID(), awards = [];
-    const stub = http.createServer((q, s) => {
-      let body = ''; q.on('data', d => body += d); q.on('end', () => {
-        s.setHeader('Content-Type', 'application/json');
-        if (q.url.startsWith('/rest/v1/profiles')) return s.end(JSON.stringify([{ nickname: 'Oficial' + (q.url.includes(A) ? 'A' : q.url.includes(B) ? 'B' : 'C'), player_code: '00007' }]));
-        if (q.url.startsWith('/rest/v1/friendships')) return s.end(JSON.stringify(q.url.includes(A) && q.url.includes(B) ? [{ id: 1 }] : []));
-        if (q.url.startsWith('/rest/v1/rpc/award_match')) { awards.push(JSON.parse(body)); return s.end('{}'); }
-        s.statusCode = 404; s.end('[]');
-      });
-    }); await new Promise(r => stub.listen(0, r));
-    const T = await mkServer({ allowGuest: false, jwtSecret: 's3', supabaseUrl: 'http://127.0.0.1:' + stub.address().port, serviceKey: 'chave-de-servico-fake' });
-    const tok = id => { const h = Buffer.from('{"alg":"HS256"}').toString('base64url'), b = Buffer.from(JSON.stringify({ sub: id, exp: 9999999999 })).toString('base64url'); return h + '.' + b + '.' + crypto.createHmac('sha256', 's3').update(h + '.' + b).digest('base64url'); };
-    const a = new C(T.port), b = new C(T.port), c = new C(T.port); const ra = await a.auth(tok(A)); await b.auth(tok(B)); await c.auth(tok(Cc));
-    assert.strictEqual(ra.user.name, 'OficialA'); assert.strictEqual(ra.user.code, '00007'); assert.strictEqual(ra.supabase, true);
-    a.send({ t: 'room_create', mode: 'x1' }); const code = (await a.expect(m => m.t === 'room')).room.code;
-    a.send({ t: 'invite', to: Cc }); assert.strictEqual((await a.expect(m => m.t === 'err')).code, 'not_friends');
-    a.send({ t: 'invite', to: B }); assert.strictEqual((await b.expect(m => m.t === 'invited')).code, code);
-    b.send({ t: 'room_join', code }); await b.expect(m => m.t === 'room' && m.room.members.length === 2);
-    a.send({ t: 'start' }); await a.expect(m => m.t === 'start'); const g = T.rooms.rooms.get(code).game; g.world.obs = [];
-    const pa = g.get(A), pb = g.get(B); for (let r = 0; r < 2; r++) { pa.x = pa.team === 0 ? -10 : 10; pb.x = -pa.x; pa.z = pb.z = 0; pa.hp = pb.hp = 100; pa.inp = { mx: 0, mz: 0, fire: 1, yaw: pa.team === 0 ? -Math.PI / 2 : Math.PI / 2 }; for (let i = 0; i < 400 && g.state === 'running' && g.rounds[pa.team] === r; i++) g.step(); for (let i = 0; i < 80 && g.state === 'running'; i++) g.step(); }
-    await a.expect(m => m.t === 'end'); await sleep(100); assert.strictEqual(awards.length, 1); assert.strictEqual(awards[0].p_rows.length, 2);
-    a.close(); b.close(); c.close(); T.close(); stub.close();
-  });
 
   await test('limite de mensagens por segundo derruba conexão abusiva', async () => {
     const a = await new C(S.port).guest('spam'); for (let i = 0; i < 300; i++) a.send({ t: 'ping' }); assert.strictEqual(await a.closed, 1008);
@@ -212,6 +125,34 @@ const step = (room, n) => { for (let i = 0; i < n; i++) room.game.step(); };
   await test('mapa é idêntico no servidor e no cliente (mesma semente)', async () => {
     const fs = require('fs'), a = fs.readFileSync(__dirname + '/../../shared/world.js'), b = fs.readFileSync(__dirname + '/../../site/world.js');
     assert.ok(a.equals(b), 'site/world.js precisa ser cópia de shared/world.js'); assert.deepStrictEqual(W.gen('x1', 7), W.gen('x1', 7)); assert.notDeepStrictEqual(W.gen('br', 1), W.gen('br', 2));
+  });
+
+  await test('ALLOWED_ORIGINS tolera "/" no fim, maiúsculas e "*"; recusa outro site', async () => {
+    const tryOrigin = (port, origin) => new Promise(res => { const q = http.request({ port, path: '/ws', headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'), Origin: origin } }); q.on('upgrade', (r, sk) => { sk.destroy(); res(true); }); q.on('error', () => res(false)); q.on('response', () => res(false)); q.end(); });
+    const T = await mkServer({ origins: 'HTTPS://JogoAtualizado.netlify.app/' });
+    assert.strictEqual(await tryOrigin(T.port, 'https://jogoatualizado.netlify.app'), true);
+    assert.strictEqual(await tryOrigin(T.port, 'https://arena32.netlify.app'), false); T.close();
+    const T2 = await mkServer({ origins: '*' }); assert.strictEqual(await tryOrigin(T2.port, 'https://qualquer.site'), true); T2.close();
+  });
+
+  await test('/config entrega só valores PÚBLICOS (nunca service_role nem JWT secret) e respeita CORS', async () => {
+    const T = await mkServer({ origins: 'https://jogoatualizado.netlify.app', supabaseUrl: 'https://abc.supabase.co', anonKey: 'anon-publica-123', serviceKey: 'SEGREDO-SERVICE-999', jwtSecret: 'SEGREDO-JWT-777' });
+    const r = await fetch('http://127.0.0.1:' + T.port + '/config', { headers: { Origin: 'https://jogoatualizado.netlify.app' } }), txt = await r.text(), j = JSON.parse(txt);
+    assert.strictEqual(j.supabaseUrl, 'https://abc.supabase.co'); assert.strictEqual(j.supabaseAnonKey, 'anon-publica-123');
+    assert.ok(!txt.includes('SEGREDO'), 'nenhum segredo vazou'); assert.strictEqual(r.headers.get('access-control-allow-origin'), 'https://jogoatualizado.netlify.app');
+    const r2 = await fetch('http://127.0.0.1:' + T.port + '/health', { headers: { Origin: 'https://site-malicioso.example' } }); assert.strictEqual(r2.headers.get('access-control-allow-origin'), null);
+    T.close();
+  });
+
+  await test('cliente espera o servidor acordar (Render gratuito) e conecta sozinho', async () => {
+    const probe = http.createServer(); await new Promise(r => probe.listen(0, r)); const port = probe.address().port; await new Promise(r => probe.close(r));
+    const net = new Net('ws://127.0.0.1:' + port + '/ws'); let tentativas = 0;
+    const p = net.connectRetry('guest:Dorminhoco', { tries: 40, gap: 150, onStatus: () => tentativas++ });
+    await sleep(700); const late = createServer({ allowGuest: true, tickMs: 1e9 }); await new Promise(r => late.listen(port, r));
+    const u = await p; assert.strictEqual(u.name, 'Dorminhoco'); assert.ok(tentativas >= 2, 'tentou mais de uma vez: ' + tentativas);
+    net.close(); late.close();
+    const bad = new Net('ws://127.0.0.1:' + port + '/ws'); const late2 = createServer({ allowGuest: false, tickMs: 1e9 }); await new Promise(r => late2.listen(port, r));
+    await assert.rejects(bad.connectRetry('guest:x', { tries: 5, gap: 50 }), /inválido/); late2.close(); // login recusado NÃO fica repetindo
   });
 
   S.close();

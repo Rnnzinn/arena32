@@ -1,7 +1,12 @@
-/* Configuração PÚBLICA do cliente. Pode ser exposta: a chave "anon" do Supabase foi feita para isso.
-   NUNCA coloque aqui a service_role key, o JWT secret ou senhas.                                       */
+/* Configuração PÚBLICA do site. Nada aqui é segredo.
+   NUNCA coloque neste arquivo: service_role key, JWT secret, senhas ou chaves privadas.                      */
 window.A32CFG = {
-  SUPABASE_URL: "",        // ex.: https://abcdefgh.supabase.co
-  SUPABASE_ANON_KEY: "",   // Project Settings > API > "anon public"
-  WS_URL: ""               // ex.: wss://arena32-server.onrender.com/ws   (local: ws://localhost:8080/ws)
+  // Servidor multiplayer já publicado no Render (wss:// = WebSocket seguro)
+  WS_URL: "wss://arena32-server.onrender.com/ws",
+
+  // Opcional. Se ficarem VAZIOS, o site busca estes dois valores PÚBLICOS no próprio servidor (rota /config),
+  // desde que SUPABASE_URL e SUPABASE_ANON_KEY estejam definidas nas variáveis do Render.
+  // Ou cole aqui: Supabase > Project Settings > API > "Project URL" e "anon public" (a chave anon é feita para ficar no site).
+  SUPABASE_URL: "",
+  SUPABASE_ANON_KEY: ""
 };

@@ -19,6 +19,10 @@ module.exports = function (cfg) {
       const r = await get('friendships?status=eq.accepted&or=(and(requester.eq.' + a + ',addressee.eq.' + b + '),and(requester.eq.' + b + ',addressee.eq.' + a + '))&select=id&limit=1');
       return r.length > 0;
     },
+    async rpc(name, body) { // chama uma função SQL do banco (somente o servidor, com a service_role)
+      if (!on) throw new Error('supabase_off');
+      const r = await fetch(cfg.url + '/rest/v1/rpc/' + name, { method: 'POST', headers: H, body: JSON.stringify(body) }); if (!r.ok) throw new Error('supabase_' + r.status); return r.json();
+    },
     async award(rows, mode) { // resultado oficial da partida -> XP, moedas e histórico
       if (!on || !rows.length) return false;
       const r = await fetch(cfg.url + '/rest/v1/rpc/award_match', { method: 'POST', headers: H, body: JSON.stringify({ p_rows: rows, p_mode: mode || 'br' }) });

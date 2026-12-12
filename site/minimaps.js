@@ -66,5 +66,16 @@
     const px = cx - ox, py = cy - oy, pz = cz - oz, t = px * dx + py * dy + pz * dz; if (t < 0 || t > max) return Infinity;
     const d2 = px * px + py * py + pz * pz - t * t; if (d2 > r * r) return Infinity; return t - Math.sqrt(r * r - d2);
   }
-  return { rng, WEAPONS, DEFS, MAPS, push, pushObb, rayBox, rayObs, rayObb, rayCyl, raySph };
+  // UM passo de movimento de 50 ms. Servidor e cliente usam ESTA função: a previsão local nunca diverge por regras diferentes.
+  const SPEED = 8, GRAV = 22, DT = .05;
+  function stepPlayer(s, m, ctx) {
+    const jc = Math.max(0, Math.floor(+m.jc || 0)); if (jc > (s.jseen || 0)) { s.jseen = jc; if (s.y === 0 && !(s.vy > 0)) s.vy = 7.5; }
+    let mx = +m.mx || 0, mz = +m.mz || 0; const l = Math.hypot(mx, mz); if (l > 1) { mx /= l; mz /= l; }
+    s.cr = m.cr && s.y === 0 && !(s.vy > 0) ? 1 : 0; s.ad = m.ad ? 1 : 0; s.run = m.run && !s.cr && !s.ad ? 1 : 0; s.yaw = +m.yaw || 0; s.pitch = +m.pitch || 0;
+    const sp = SPEED * (s.cr ? .5 : 1) * (s.ad ? .7 : 1) * (s.run ? 1.5 : 1);
+    let q = push(s.x + mx * sp * DT, s.z + mz * sp * DT, .5, ctx.obs, ctx.hx, ctx.hz); for (const w of ctx.walls || []) q = pushObb(q[0], q[1], .5, w); s.x = q[0]; s.z = q[1];
+    if (s.y > 0 || s.vy > 0) { s.vy -= GRAV * DT; s.y = Math.max(0, s.y + s.vy * DT); if (s.y === 0) s.vy = 0; }
+    return s;
+  }
+  return { rng, WEAPONS, DEFS, MAPS, push, pushObb, rayBox, rayObs, rayObb, rayCyl, raySph, stepPlayer, SPEED, GRAV, DT };
 });

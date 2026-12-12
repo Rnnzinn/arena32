@@ -4,6 +4,7 @@ const { accept } = require('./lib/ws');
 const { verify } = require('./lib/auth');
 const { Rooms } = require('./lib/rooms');
 const makeSupa = require('./lib/supa');
+const makeProg = require('./lib/progress');
 
 const normO = s => String(s || '').trim().toLowerCase().replace(/\/+$/, '');
 
@@ -22,6 +23,7 @@ function createServer(o = {}) {
   const cors = (req, res) => { const og = req.headers.origin; if (og && originOk(og)) { res.setHeader('Access-Control-Allow-Origin', og); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS'); } };
   const supa = makeSupa({ url: o.supabaseUrl ?? env.SUPABASE_URL, serviceKey: o.serviceKey ?? env.SUPABASE_SERVICE_ROLE_KEY });
   const rooms = new Rooms({ countdownMs: o.countdownMs ?? 5000, tickMs: o.tickMs ?? 50, loadMs: o.loadMs ?? 45000, graceMs: o.graceMs ?? 30000 }, supa);
+  const prog = makeProg(supa); rooms.prog = prog; const lastQ = new Map();
   const online = new Map();
 
   const srv = http.createServer((req, res) => {
@@ -64,7 +66,8 @@ function createServer(o = {}) {
       let code = null;
       try { const p = await supa.profile(u.id); if (p) { u.name = p.nickname; code = p.player_code; } } catch (e) { /* segue com os dados do token */ }
       const old = online.get(u.id); if (old && old !== c) { rooms.disconnect(u.id, old); old.user = null; old.close(4002); } // 1 sessão por conta
-      c.user = { id: u.id, name: u.name, code }; online.set(u.id, c);
+      let verified = false; try { verified = (await prog.verified([u.id])).has(u.id); } catch (e) { }
+      c.user = { id: u.id, name: u.name, code, verified }; online.set(u.id, c);
       return send(c, { t: 'ready', user: c.user, supabase: supa.enabled, ver: 3 }); // ver: versão do protocolo (a página mostra para conferir se está atualizada)
     }
     if (!c.user) return err(c, 'auth', 'Faça login primeiro');
@@ -76,11 +79,11 @@ function createServer(o = {}) {
         return send(c, { t: 'presence', online: ids.filter(i => online.has(i)) });
       }
       case 'room_create': {
-        rooms.leave(me.id); const r = rooms.create({ id: me.id, name: me.name, conn: c, cfg: m.cfg }, m.mode);
+        rooms.leave(me.id); const r = rooms.create({ id: me.id, name: me.name, verified: me.verified, conn: c, cfg: m.cfg }, m.mode);
         if (!r) return err(c, 'bad_mode', 'Modo inválido'); return r.push();
       }
       case 'room_join': {
-        rooms.leave(me.id); const j = rooms.join({ id: me.id, name: me.name, conn: c, cfg: m.cfg }, m.code);
+        rooms.leave(me.id); const j = rooms.join({ id: me.id, name: me.name, verified: me.verified, conn: c, cfg: m.cfg }, m.code);
         if (j.err) return err(c, j.err, j.msg); return j.room.push();
       }
       case 'room_leave': rooms.leave(me.id); return send(c, { t: 'left' });
@@ -100,6 +103,25 @@ function createServer(o = {}) {
       case 'room_rejoin': {
         const r = rooms.rooms.get(String(m.code || '').toUpperCase()); if (!r || !r.duelRoom || !r.members.has(me.id)) return err(c, 'not_found', 'Sala não encontrada para você');
         rooms.byUser.set(me.id, r); r.rejoin(me.id, c); return;
+      }
+      // ---- progressão e rankings (Etapas 4/5): o servidor calcula; o cliente só pergunta e mostra ----
+      case 'prog_me': return send(c, Object.assign({ t: 'prog', id: me.id, name: me.name }, await prog.getFull(me.id, me.name)));
+      case 'prog_of': { // perfil de outro jogador: mostra as DUAS progressões, separadas
+        const id = typeof m.id === 'string' ? m.id.slice(0, 64) : ''; if (!id) return err(c, 'bad_id', 'Jogador inválido');
+        return send(c, Object.assign({ t: 'prog_of', id }, await prog.getFull(id)));
+      }
+      case 'badges': { // quais destes jogadores têm o selo (lista de amigos etc.)
+        const ids = Array.isArray(m.ids) ? m.ids.filter(x => typeof x === 'string').map(x => x.slice(0, 64)).slice(0, 100) : []; return send(c, { t: 'badges', ids: [...await prog.verified(ids)] });
+      }
+      case 'ranking': {
+        const now = Date.now(); if (now - (lastQ.get(me.id) || 0) < 1500) return err(c, 'slow_down', 'Aguarde um instante'); lastQ.set(me.id, now);
+        if (m.kind !== 'offline' && m.kind !== 'online') return err(c, 'bad_kind', 'Ranking inválido');
+        return send(c, Object.assign({ t: 'ranking' }, await prog.ranking(m.kind, 100, me.id)));
+      }
+      case 'off_report': { // só um RELATO (colocação, abates, duração); pontos, nível e rank são calculados aqui
+        const rep = { place: m.place, kills: m.kills, secs: m.secs }, out = await prog.offlineReport(me.id, me.name, rep);
+        if (out.err) return send(c, { t: 'off_award', ok: false, why: out.err });
+        return send(c, { t: 'off_award', ok: true, pts: out.pts, xp: out.xp, off: out.view && out.view.off, on: out.view && out.view.on });
       }
       case 'invite': {
         const r = rooms.byUser.get(me.id); if (!r || r.status !== 'lobby') return err(c, 'no_room', 'Crie uma sala antes de convidar');

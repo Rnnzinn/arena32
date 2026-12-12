@@ -5,6 +5,8 @@
 const M = require('../../shared/minimaps');
 const WP = M.WEAPONS;
 const DT = .05, SPEED = 8, GRAV = 22, PREP = 5, END_WAIT = 3, ROUND_TIME = 90, TEAM_SIZE = { x1: 1, '2x2': 2 };
+// Equipamento fixo e igual para todos nos duelos (limites do modo): 2 kits (2,5 s cada), 3 granadas, 5 granadas de gelo
+const LOAD = { kits: 2, grn: 3, ice: 5 }, KIT_TIME = 2.5, KIT_HP = 35;
 const nz = v => (typeof v === 'number' && isFinite(v)) ? v : 0;
 const cl = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -15,7 +17,7 @@ class Duel {
     this.rs = [0, 0]; this.round = 0; this.done = 0; this.pending = null; this.walls = []; this.gr = []; this.nid = 1; this.hist = [];
     this.players = members.map(m => ({
       id: m.id, name: m.name, team: m.team, w: m.weapon, cfg: m.cfg || null, left: false, conn: true,
-      st: { shots: 0, hits: 0, hs: 0, dmg: 0, kills: 0, deaths: 0, rw: 0 }, inp: this.blank(), seen: { j: 0, r: 0, g: 0, i: 0 }
+      st: { shots: 0, hits: 0, hs: 0, dmg: 0, kills: 0, deaths: 0, rw: 0 }, inp: this.blank(), seen: { r: 0, g: 0, i: 0, k: 0 }, q: [], ack: 0, lastSeq: 0, jseen: 0, starve: 0, credit: 1, strict: false, heal: 0, kits: LOAD.kits
     }));
     this.newRound();
   }
@@ -24,22 +26,34 @@ class Duel {
     this.round++; this.walls = []; this.gr = []; const idx = [0, 0];
     for (const p of this.players) {
       const w = WP[p.w], sp = this.map.spawns[p.team][idx[p.team]++ % this.map.spawns[p.team].length];
-      Object.assign(p, { x: sp.x, z: sp.z, y: 0, vy: 0, yaw: p.team === 0 ? -Math.PI / 2 : Math.PI / 2, pitch: 0, hp: 100, alive: !p.left, mag: w.mg, am: w.mg * 3, rt: 0, cool: 0, grn: 2, ice: 2, wcd: 0, vs: 80, hm: 30, cr: 0, ad: 0, run: 0, inp: this.blank() });
+      Object.assign(p, { x: sp.x, z: sp.z, y: 0, vy: 0, yaw: p.team === 0 ? -Math.PI / 2 : Math.PI / 2, pitch: 0, hp: 100, alive: !p.left, mag: w.mg, am: w.mg * 3, rt: 0, cool: 0, grn: LOAD.grn, ice: LOAD.ice, kits: LOAD.kits, heal: 0, q: [], wcd: 0, vs: 80, hm: 30, cr: 0, ad: 0, run: 0, inp: this.blank() });
       p.inp.yaw = p.yaw;
     }
     this.state = 'prep'; this.t = PREP; this.ev.push({ k: 'ph', st: 'prep', rd: this.round });
   }
   get(id) { return this.players.find(p => p.id === id); }
   input(id, m) {
-    const p = this.get(id); if (!p || p.left) return;
-    p.inp = { mx: cl(nz(m.mx), -1, 1), mz: cl(nz(m.mz), -1, 1), yaw: nz(m.yaw), pitch: cl(nz(m.pitch), -1.45, 1.45), fire: m.fire ? 1 : 0, cr: m.cr ? 1 : 0, ad: m.ad ? 1 : 0, run: m.run ? 1 : 0 };
-    const c = k => Math.max(0, Math.floor(nz(m[k]))); const seen = p.seen;
-    // ações pontuais chegam como contadores (não se perdem nem repetem se uma mensagem atrasar)
-    if (this.state === 'fight' && p.alive) {
-      if (c('jc') > seen.j) this.jump(p); if (c('rc') > seen.r) this.reload(p); if (c('gc') > seen.g && c('gc') - seen.g < 4) this.grenade(p); if (c('ic') > seen.i) this.ice(p);
-    }
-    seen.j = Math.max(seen.j, c('jc')); seen.r = Math.max(seen.r, c('rc')); seen.g = Math.max(seen.g, c('gc')); seen.i = Math.max(seen.i, c('ic'));
+    const p = this.get(id); if (!p || p.left || this.state !== 'fight' || !p.alive) return;
+    if (m.seq !== undefined) p.strict = true; // cliente de verdade (numera as entradas): o servidor reproduz EXATAMENTE as entradas dele
+    const seq = m.seq === undefined ? p.lastSeq + 1 : Math.floor(nz(m.seq)); if (seq <= p.lastSeq) return; p.lastSeq = seq; // antigas/repetidas são ignoradas
+    const c = k => Math.max(0, Math.floor(nz(m[k])));
+    p.q.push({ seq, mx: cl(nz(m.mx), -1, 1), mz: cl(nz(m.mz), -1, 1), yaw: nz(m.yaw), pitch: cl(nz(m.pitch), -1.45, 1.45), fire: m.fire ? 1 : 0, cr: m.cr ? 1 : 0, ad: m.ad ? 1 : 0, run: m.run ? 1 : 0, jc: c('jc'), rc: c('rc'), gc: c('gc'), ic: c('ic'), kc: c('kc') });
+    while (p.q.length > 8) p.q.shift(); // mandar mais de 20 entradas/s não faz andar mais rápido (anti-speedhack)
   }
+  // uma entrada por tick, na ordem: é o que permite ao cliente prever e reconciliar sem "puxões" nem teletransporte
+  consume(p) {
+    p.credit = Math.min(3, p.credit + 1); let n = 0; const ctx = { obs: this.map.obs, hx: this.map.hx, hz: this.map.hz, walls: this.walls };
+    // crédito: no máximo 1 entrada por tick em média (até 2 só para recuperar atraso da rede) => ninguém anda mais rápido que 20 passos/s
+    while (p.q.length && p.credit >= 1 && n < 2) { const m = p.q.shift(); p.credit--; n++; p.ack = m.seq; p.inp = m; this.act(p, m); M.stepPlayer(p, m, ctx); }
+    if (!n) { p.starve++; if (!p.strict) M.stepPlayer(p, p.inp, ctx); } // sem entrada nova: cliente numerado NÃO anda sozinho (mantém previsão exata); chamadas antigas repetem a última
+    p.wcd -= DT;
+  }
+  act(p, m) { // ações pontuais chegam como contadores (não se perdem nem repetem)
+    const s = p.seen, c = k => Math.max(0, Math.floor(nz(m[k])));
+    if (c('rc') > s.r) this.reload(p); if (c('gc') > s.g && c('gc') - s.g < 4) this.grenade(p); if (c('ic') > s.i) this.ice(p); if (c('kc') > s.k) this.kit(p);
+    s.r = Math.max(s.r, c('rc')); s.g = Math.max(s.g, c('gc')); s.i = Math.max(s.i, c('ic')); s.k = Math.max(s.k, c('kc'));
+  }
+  kit(p) { if (p.kits < 1 || p.heal > 0 || p.hp >= 100 || !p.alive) return; p.heal = KIT_TIME; this.ev.push({ k: 'kit', i: p.id, on: 1 }); }
   forward(p) { const cp = Math.cos(p.pitch); return [-Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp]; }
   jump(p) { if (p.y === 0) { p.vy = 7.5; p.cr = 0; } }
   reload(p) { const w = WP[p.w]; if (p.rt > 0 || p.mag >= w.mg || p.am <= 0) return; p.rt = w.rl; this.ev.push({ k: 'rl', i: p.id }); }
@@ -60,7 +74,7 @@ class Duel {
     if (by && by !== e) by.st.dmg += Math.min(dmg, e.hp); // estatística = dano EFETIVO (não conta o excesso de um abate)
     e.hp -= dmg;
     this.ev.push({ k: 'h', i: e.id, by: by ? by.id : null, d: Math.round(dmg), hd: !!hd });
-    if (e.hp <= 0) { e.hp = 0; e.alive = false; e.st.deaths++; if (by && by !== e) by.st.kills++; this.ev.push({ k: 'k', i: e.id, by: by ? by.id : null, hd: !!hd }); }
+    if (e.hp <= 0) { e.hp = 0; e.heal = 0; e.alive = false; e.st.deaths++; if (by && by !== e) by.st.kills++; this.ev.push({ k: 'k', i: e.id, by: by ? by.id : null, hd: !!hd }); }
     return dmg;
   }
   shoot(p) {
@@ -91,7 +105,7 @@ class Duel {
     if (this.state === 'prep') { this.t -= DT; if (this.t <= 0) { this.state = 'fight'; this.t = ROUND_TIME; this.ev.push({ k: 'ph', st: 'fight', rd: this.round }); } return; }
     if (this.state === 'round_end') { this.t -= DT; if (this.t <= 0) { if (this.pending !== null) this.finish(this.pending); else this.newRound(); } return; }
     this.t -= DT;
-    for (const p of this.players) if (p.alive) this.move(p);
+    for (const p of this.players) if (p.alive) this.consume(p);
     this.grenades();
     for (const p of this.players) if (p.alive) this.combat(p);
     const a0 = this.alive(0), a1 = this.alive(1);
@@ -112,7 +126,12 @@ class Duel {
     const w = WP[p.w]; p.cool -= DT;
     if (p.rt > 0) { p.rt -= DT; if (p.rt <= 0) { p.rt = 0; const t = Math.min(w.mg - p.mag, p.am); p.mag += t; p.am -= t; } }
     else if (p.mag <= 0 && p.am > 0) this.reload(p);
-    let n = 0; while (p.inp.fire && p.cool <= 0 && p.mag > 0 && p.rt <= 0 && n < 3) { this.shoot(p); p.cool += w.r; n++; }
+    let n = 0, stop = false;
+    if (p.heal > 0) { // usando o kit: não pode atirar; se tentar atirar, a cura é interrompida (o kit NÃO é gasto)
+      if (p.inp.fire) { p.heal = 0; stop = true; this.ev.push({ k: 'kit', i: p.id, on: 0, x: 1 }); }
+      else { p.heal -= DT; if (p.heal <= 0) { p.heal = 0; p.kits--; p.hp = Math.min(100, p.hp + KIT_HP); this.ev.push({ k: 'kit', i: p.id, on: 0, ok: 1 }); } }
+    }
+    while (!stop && p.heal <= 0 && p.inp.fire && p.cool <= 0 && p.mag > 0 && p.rt <= 0 && n < 3) { this.shoot(p); p.cool += w.r; n++; }
     if (!p.inp.fire && p.cool < 0) p.cool = 0; if (p.cool < -w.r) p.cool = -w.r;
   }
   grenades() {
@@ -154,13 +173,13 @@ class Duel {
     this.result = { mode: this.mode, map: this.map.id, rounds: this.rounds, winner: win, rs: this.rs.slice(), forfeit: !!forfeit, hist: this.hist, rows, mvp };
     this.ev.push({ k: 'e' }); if (this.hooks.onEnd) this.hooks.onEnd(this.result);
   }
-  startMsg() { return { t: 'dstart', mode: this.mode, map: this.map.id, rounds: this.rounds, need: this.need, players: this.players.map(p => ({ id: p.id, name: p.name, team: p.team, w: p.w, cfg: p.cfg })) }; }
+  startMsg() { return { t: 'dstart', load: LOAD, kitTime: KIT_TIME, mode: this.mode, map: this.map.id, rounds: this.rounds, need: this.need, players: this.players.map(p => ({ id: p.id, name: p.name, team: p.team, w: p.w, cfg: p.cfg })) }; }
   snap() {
     return {
       t: 'dsnap', n: this.tick, st: this.state, rd: this.round, rs: this.rs, tm: +this.t.toFixed(2),
-      p: this.players.map(p => [+p.x.toFixed(2), +p.z.toFixed(2), +p.y.toFixed(2), +p.yaw.toFixed(2), +p.pitch.toFixed(2), Math.round(p.hp), p.alive ? 1 : 0, (p.cr ? 1 : 0) | (p.ad ? 2 : 0) | (p.run ? 4 : 0) | (p.rt > 0 ? 8 : 0) | (p.conn ? 0 : 16), p.mag, p.am, p.grn, p.ice, Math.round(p.vs), Math.round(p.hm), p.st.kills, p.st.deaths]),
+      p: this.players.map(p => [+p.x.toFixed(2), +p.z.toFixed(2), +p.y.toFixed(2), +p.yaw.toFixed(2), +p.pitch.toFixed(2), Math.round(p.hp), p.alive ? 1 : 0, (p.cr ? 1 : 0) | (p.ad ? 2 : 0) | (p.run ? 4 : 0) | (p.rt > 0 ? 8 : 0) | (p.conn ? 0 : 16), p.mag, p.am, p.grn, p.ice, Math.round(p.vs), Math.round(p.hm), p.st.kills, p.st.deaths, +p.vy.toFixed(2), p.ack, p.q.length, p.jseen, p.kits, +p.heal.toFixed(2)]),
       wl: this.walls.map(w => [w.id, +w.x.toFixed(2), +w.z.toFixed(2), +w.a.toFixed(2), Math.round(w.hp)]), gn: this.gr.map(g => [g.id, +g.x.toFixed(2), +g.y.toFixed(2), +g.z.toFixed(2)]), ev: this.ev
     };
   }
 }
-module.exports = { Duel, TEAM_SIZE, PREP };
+module.exports = { Duel, TEAM_SIZE, PREP, LOAD, KIT_TIME, KIT_HP };

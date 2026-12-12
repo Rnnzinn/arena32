@@ -16,9 +16,9 @@ class Room {
   add(u) {
     let team = 0;
     if (this.teamMode()) { const per = this.mode === 'x1' ? 1 : 2, c = [0, 0]; for (const m of this.members.values()) c[m.team]++; team = c[0] < per ? 0 : 1; }
-    this.members.set(u.id, { id: u.id, name: u.name, conn: u.conn, team, connected: true });
+    this.members.set(u.id, { id: u.id, name: u.name, conn: u.conn, team, connected: true, v: !!u.verified });
   }
-  info() { return { code: this.code, mode: this.mode, leader: this.leader, status: this.status, max: this.cap(), members: [...this.members.values()].map(m => ({ id: m.id, name: m.name, team: m.team, leader: m.id === this.leader, connected: m.connected })) }; }
+  info() { return { code: this.code, mode: this.mode, leader: this.leader, status: this.status, max: this.cap(), members: [...this.members.values()].map(m => ({ id: m.id, v: !!m.v, name: m.name, team: m.team, leader: m.id === this.leader, connected: m.connected })) }; }
   send(m, obj) { if (m.conn && m.conn.open) m.conn.send(JSON.stringify(obj)); }
   broadcast(obj) { const s = JSON.stringify(obj); for (const m of this.members.values()) if (m.conn && m.conn.open) m.conn.send(s); }
   push() { this.broadcast({ t: 'room', room: this.info() }); }
@@ -61,6 +61,7 @@ class Room {
   ended(r) {
     this.status = 'ended'; this.broadcast({ t: 'end', result: r, need: this.need() });
     this.push(); this.m.supa.award(r.rows.filter(x => !String(x.id).startsWith('guest_')), r.mode).catch(() => {});
+    if (r.mode === 'br' && this.m.prog) this.m.prog.awardBR(r.rows).catch(() => { }); // ranking ONLINE: só Battle Royale
   }
   need() { return [...this.members.values()].filter(m => m.connected).length; }
   rematch(id) {

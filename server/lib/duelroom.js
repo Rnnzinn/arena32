@@ -13,11 +13,11 @@ class DuelRoom {
   cap() { return SIZE[this.mode]; }
   add(u) {
     const per = SIZE[this.mode] / 2, c = [0, 0]; for (const m of this.members.values()) c[m.team]++;
-    this.members.set(u.id, { id: u.id, name: u.name, conn: u.conn, team: c[0] < per ? 0 : 1, connected: true, weapon: 2, ready: false, loaded: false, cfg: cleanCfg(u.cfg), grace: null });
+    this.members.set(u.id, { id: u.id, v: !!u.verified, name: u.name, conn: u.conn, team: c[0] < per ? 0 : 1, connected: true, weapon: 2, ready: false, loaded: false, cfg: cleanCfg(u.cfg), grace: null });
   }
   info() {
     return { code: this.code, mode: this.mode, leader: this.leader, status: this.status, max: this.cap(), settings: this.settings, duel: true,
-      members: [...this.members.values()].map(m => ({ id: m.id, name: m.name, team: m.team, leader: m.id === this.leader, connected: m.connected, weapon: m.weapon, ready: m.ready, loaded: m.loaded })),
+      members: [...this.members.values()].map(m => ({ id: m.id, v: !!m.v, name: m.name, team: m.team, leader: m.id === this.leader, connected: m.connected, weapon: m.weapon, ready: m.ready, loaded: m.loaded })),
       readyCount: [...this.members.values()].filter(m => m.ready).length, allReady: [...this.members.values()].every(m => m.ready) };
   }
   send(m, o) { if (m.conn && m.conn.open) m.conn.send(JSON.stringify(o)); }
@@ -51,8 +51,9 @@ class DuelRoom {
   // ---- início: todos precisam carregar o jogo 3D antes da contagem ----
   start(id) {
     if (id !== this.leader) return { code: 'not_leader', msg: 'Só o líder pode iniciar' };
-    if (this.status !== 'lobby') return { code: 'bad_state', msg: 'A sala já está em partida' };
+    if (this.status !== 'lobby' && this.status !== 'ended') return { code: 'bad_state', msg: 'A sala já está em partida' };
     const p = this.problem(); if (p) return { code: 'need_players', msg: p };
+    if (this.status === 'ended') { clearInterval(this.timer); this.votes.clear(); this.duel = null; } // nova partida direto da sala encerrada (mapa/rounds/arma já foram escolhidos)
     this.status = 'loading'; for (const m of this.members.values()) m.loaded = false;
     this.push(); this.broadcast({ t: 'goto', code: this.code });
     this.loadT = setTimeout(() => { if (this.status === 'loading') { this.status = 'lobby'; for (const m of this.members.values()) { m.ready = false; m.loaded = false; } this.push(); this.broadcast({ t: 'err', code: 'load_timeout', msg: 'Nem todos conseguiram carregar o jogo a tempo. Voltando para a sala.' }); } }, this.m.o.loadMs);

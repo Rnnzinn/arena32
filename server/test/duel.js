@@ -103,7 +103,7 @@ const mem = (n, team, weapon = 2) => ({ id: 'p' + n, name: 'P' + n, team, weapon
     const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); d.map.obs = []; const a = d.players[0], b = d.players[1]; a.x = -20; a.z = 0; b.x = 0; b.z = 0; b.vs = 0; b.hm = 0;
     d.gr.push({ id: 99, x: 2, y: .3, z: 0, vx: 0, vy: 0, vz: 0, t: .01, o: a.id }); d.step(); assert.strictEqual(100 - b.hp, 70, 'a ~2,1 de distância (3D até o peito): 100*(1-2,12/7)');
     b.hp = 100; d.gr.push({ id: 98, x: 7.6, y: 1, z: 0, vx: 0, vy: 0, vz: 0, t: .01, o: a.id }); d.step(); assert.strictEqual(b.hp, 100, 'fora do raio de 7: sem dano');
-    a.x = -6; a.z = 0; a.yaw = -Math.PI / 2; a.ice = 2; a.inp = { mx: 0, mz: 0, yaw: -Math.PI / 2, pitch: 0, fire: 0 }; a.wcd = 0; d.input(a.id, { yaw: -Math.PI / 2, ic: 1 }); assert.strictEqual(d.walls.length, 1, 'parede criada'); assert.ok(Math.abs(d.walls[0].x - (a.x + 3.5)) < .01);
+    a.x = -6; a.z = 0; a.yaw = -Math.PI / 2; a.ice = 2; a.inp = { mx: 0, mz: 0, yaw: -Math.PI / 2, pitch: 0, fire: 0 }; a.wcd = 0; d.input(a.id, { yaw: -Math.PI / 2, ic: 1 }); run(d, 1); assert.strictEqual(d.walls.length, 1, 'parede criada (a ação é processada no próximo tick)'); assert.ok(Math.abs(d.walls[0].x - (a.x + 3.5)) < .01);
     b.x = 6; b.z = .7; b.hp = 100; d.rand = () => .5; d.shoot(a); assert.strictEqual(b.hp, 100, 'tiro bloqueado pela parede'); assert.ok(d.walls[0].hp < 150, 'parede levou o dano');
     let n = 0; while (d.walls.length && n++ < 30) { a.cool = 0; a.mag = 25; d.shoot(a); } assert.strictEqual(d.walls.length, 0, 'parede quebrou'); a.cool = 0; d.shoot(a); assert.ok(b.hp < 100, 'depois de quebrar o tiro passa');
     d.walls.push({ id: 7, x: 3, z: 0, a: 0, hw: 2.5, ht: .3, hh: 1.5, hp: 150 }); d.gr.push({ id: 5, x: 3, y: 1, z: 1, vx: 0, vy: 0, vz: 0, t: .01, o: b.id }); d.step(); assert.strictEqual(a.hp, 100, 'granada do inimigo não atravessa o gelo para me ferir a 9m'); 
@@ -148,7 +148,7 @@ const mem = (n, team, weapon = 2) => ({ id: 'p' + n, name: 'P' + n, team, weapon
   });
 
   await test('entradas inválidas e aparência: valores absurdos são limpos; cfg do cosmético só aceita números', async () => {
-    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); d.input('p1', { mx: 999, mz: 'x', yaw: NaN, pitch: 99, fire: 'sim', gc: -5, jc: 1e9 }); const p = d.players[0]; assert.strictEqual(p.inp.mx, 1); assert.strictEqual(p.inp.mz, 0); assert.ok(p.inp.pitch <= 1.45); run(d, 20); assert.ok(p.x >= -40 && Number.isFinite(p.x)); assert.ok(Math.hypot(p.x - M.MAPS[1].spawns[0][0].x, 0) <= 8 * 1 + .1, 'velocidade máxima respeitada');
+    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); d.input('p1', { mx: 999, mz: 'x', yaw: NaN, pitch: 99, fire: 'sim', gc: -5, jc: 1e9 }); run(d, 1); const p = d.players[0]; assert.strictEqual(p.inp.mx, 1); assert.strictEqual(p.inp.mz, 0); assert.ok(p.inp.pitch <= 1.45); run(d, 20); assert.ok(p.x >= -40 && Number.isFinite(p.x)); assert.ok(Math.hypot(p.x - M.MAPS[1].spawns[0][0].x, 0) <= 8 * 1.05 + .1, 'velocidade máxima respeitada (21 ticks = 1,05 s)');
     const g = await setup(S, 'x1', ['ca', 'cb']); g.cs[0].send({ t: 'cfg', cfg: { s: 255, evil: '<script>', p: 'x', k: 1e12 } }); await sleep(40); const m = g.room.members.get('guest_ca'); assert.deepStrictEqual(m.cfg, { s: 255 }); g.cs.forEach(c => c.close()); await sleep(20);
   });
 
@@ -171,6 +171,37 @@ const mem = (n, team, weapon = 2) => ({ id: 'p' + n, name: 'P' + n, team, weapon
     for (let i = 0; i < 3; i++) cs[i].send({ t: 'ready', r: true }); await cs[0].expect(m => m.t === 'room' && m.room.readyCount === 3); cs[0].send({ t: 'start' }); const e = await cs[0].expect(m => m.t === 'err'); assert.strictEqual(e.code, 'need_players'); assert.ok(/pq3/.test(e.msg), 'cita quem falta: ' + e.msg);
     cs[3].send({ t: 'ready', r: true }); const r = await cs[0].expect(m => m.t === 'room' && m.room.allReady === true); assert.strictEqual(r.room.readyCount, 4); for (const c of cs.slice(1)) await c.expect(m => m.t === 'room' && m.room.allReady === true); // os outros 3 também veem 4/4
     cs[0].send({ t: 'start' }); for (const c of cs) await c.expect(m => m.t === 'goto'); cs.forEach(c => c.close()); await sleep(20);
+  });
+
+  await test('kit médico: cada jogador começa com 2 kits, 3 granadas e 5 de gelo (limites do X1/2X2) e o cliente recebe isso na partida', async () => {
+    const { LOAD, KIT_TIME } = require('../lib/duel'); assert.deepStrictEqual(LOAD, { kits: 2, grn: 3, ice: 5 }); assert.strictEqual(KIT_TIME, 2.5);
+    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); const a = d.players[0];
+    assert.strictEqual(a.kits, 2); assert.strictEqual(a.grn, 3); assert.strictEqual(a.ice, 5);
+    const st = d.startMsg(); assert.deepStrictEqual(st.load, LOAD); assert.strictEqual(st.kitTime, 2.5);
+  });
+
+  await test('kit médico: leva 2,5 s, cura +35, gasta 1 kit; não passa de 100 de vida; não usa com vida cheia', async () => {
+    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); d.map.obs = []; const a = d.players[0], b = d.players[1]; b.x = 60;
+    a.hp = 100; d.input(a.id, { kc: 1 }); run(d, 2); assert.strictEqual(a.heal, 0, 'vida cheia: não começa'); assert.strictEqual(a.kits, 2, 'e não gasta o kit');
+    a.hp = 50; d.input(a.id, { kc: 2 }); run(d, 1); assert.ok(a.heal > 0, 'começou a curar'); assert.strictEqual(a.hp, 50, 'ainda não curou'); assert.strictEqual(a.kits, 2, 'kit só é gasto no fim');
+    let n = 1; while (a.kits === 2 && n < 80) { run(d, 1); n++; } assert.ok(n >= 49 && n <= 52, 'levou ~2,5 s (50 passos de 50 ms): ' + n); assert.strictEqual(a.hp, 85); assert.strictEqual(a.kits, 1);
+    a.hp = 80; d.input(a.id, { kc: 3 }); run(d, 60); assert.strictEqual(a.hp, 100, 'limitado a 100'); assert.strictEqual(a.kits, 0);
+    a.hp = 40; d.input(a.id, { kc: 4 }); run(d, 60); assert.strictEqual(a.hp, 40, 'sem kits: nada acontece'); assert.strictEqual(a.kits, 0);
+  });
+
+  await test('kit médico: enquanto usa não atira; se atirar, o uso é interrompido e o kit NÃO é gasto; o mesmo contador não repete', async () => {
+    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 1 }); toFight(d); d.map.obs = []; const a = d.players[0], b = d.players[1]; a.x = 0; a.z = 0; a.yaw = -Math.PI / 2; b.x = 10; b.z = .7; b.vs = 0; b.hm = 0;
+    a.hp = 50; d.input(a.id, { kc: 1, yaw: -Math.PI / 2, fire: 0 }); run(d, 5); assert.ok(a.heal > 0); const sh0 = a.st.shots, bh = b.hp;
+    d.input(a.id, { kc: 1, yaw: -Math.PI / 2, fire: 1 }); run(d, 1);
+    assert.strictEqual(a.heal, 0, 'atirar interrompe o kit'); assert.strictEqual(a.kits, 2, 'kit não foi gasto'); assert.strictEqual(a.hp, 50, 'sem cura'); assert.strictEqual(a.st.shots, sh0, 'o tiro daquele instante não sai'); assert.strictEqual(b.hp, bh);
+    run(d, 3); assert.ok(a.st.shots > sh0, 'depois da interrupção volta a atirar normalmente'); assert.strictEqual(a.heal, 0, 'contador kc repetido (1) não reinicia o kit');
+    d.input(a.id, { kc: 2, fire: 0 }); run(d, 2); assert.ok(a.heal > 0, 'novo kit só com contador novo');
+  });
+
+  await test('kit médico: morrer interrompe a cura; quem morreu não usa kit', async () => {
+    const d = new Duel('x1', [mem(1, 0, 2), mem(2, 1, 2)], { map: 1, rounds: 3 }); toFight(d); const a = d.players[0], b = d.players[1];
+    a.hp = 40; d.input(a.id, { kc: 1 }); run(d, 3); assert.ok(a.heal > 0); d.damage(a, b, 999, false); assert.strictEqual(a.alive, false); assert.strictEqual(a.heal, 0); assert.strictEqual(a.kits, 2);
+    d.input(a.id, { kc: 2 }); run(d, 2); assert.strictEqual(a.heal, 0, 'morto não cura');
   });
 
   S.close(); console.log(results.join('\n')); console.log('\n' + (results.length - fails) + '/' + results.length + ' testes de duelo passaram'); process.exit(fails ? 1 : 0);

@@ -19,6 +19,15 @@ function any() { const f = function () { }; return new Proxy(f, { get(t, k) { if
   vm.runInThisContext(fs.readFileSync(__dirname + '/../../site/online.html', 'utf8').match(/<script>([\s\S]*?)<\/script>/g).pop().replace(/<\/?script>/g, ''));
   const run = e => { try { return vm.runInThisContext(e); } catch (x) { errors.push(e.slice(0, 40) + ': ' + x.stack.split('\n').slice(0, 3).join(' | ')); } };
   await run("onSession('guest:Smoke')"); await sleep(100); assert.ok(run('net && net.ready'), 'conectou pelo script da página');
+  // progressão e ranking na página (servidor calcula; a página só mostra)
+  run("net.on('prog', m => { globalThis.__p = m; }); net.on('ranking', m => { globalThis.__r = m; })"); run("net.send({ t: 'prog_me' })"); run("net.send({ t: 'off_report', place: 1, kills: 2, secs: 300 })"); await sleep(250); run("net.send({ t: 'prog_me' })"); await sleep(150);
+  assert.strictEqual(run('__p.off.rank.name'), 'Bronze I'); assert.strictEqual(run('__p.on.rank.name'), 'sem classificação', 'online separado do offline');
+  const ph = run("progHtml(__p)"); assert.ok(/Offline/.test(ph) && /Online \(Battle Royale\)/.test(ph) && /Bronze I/.test(ph) && /sem classificação/.test(ph), 'cartão mostra as duas progressões: ' + ph.slice(0, 160));
+  await sleep(1600); run("net.send({ t: 'ranking', kind: 'offline' })"); await sleep(150); assert.ok(run('__r.rows.some(r => r.name === "Smoke")') && run('__r.me.pos') >= 1, 'ranking offline lista o jogador');
+  run('renderRanking(__r)'); run('renderOther(Object.assign({ name: "Smoke" }, __p))'); assert.strictEqual(run("rankTxt({ ranked: false })"), 'sem classificação'); // desenhar ranking e perfil não pode lançar erro
+  run("globalThis.__v = VB(14)"); assert.ok(/^<svg class="vb" width="14" height="14"/.test(run('__v')) && /#1d8cff/.test(run('__v')) && /Verificado/.test(run('__v')), 'selo azul desenhado em SVG');
+  run("renderRanking({ kind: 'offline', rows: [{ pos: 1, id: 'a', name: 'A', level: 1, points: 5, rank: { ranked: true, name: 'Bronze I' }, verified: true }], me: null }); renderOther({ name: 'A', verified: true, off: __p.off, on: __p.on }); verIds = new Set(['x']); renderFriends();");
+  assert.strictEqual(errors.length, 0, 'sem erros ao mostrar progressão/ranking: ' + errors.join(' || '));
   run("net.createRoom('br')"); await sleep(150); assert.ok(run('room && room.code.length===6'), 'sala criada');
   const code = run('room.code'), other = new Net(g.A32CFG.WS_URL); await other.connect('guest:Outro'); other.join(code); await sleep(200);
   assert.strictEqual(run('room.members.length'), 2, 'segundo jogador entrou');

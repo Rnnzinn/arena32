@@ -12,7 +12,7 @@ button,input,select{font:inherit;padding:8px 12px;border-radius:8px;border:1px s
 #hud{position:fixed;left:10px;top:10px;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
 #ov{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;background:#000a;z-index:20;text-align:center}
 .av{font-size:26px;cursor:pointer;padding:2px 6px;border-radius:8px}.av.on{background:#ffb30055}
-.rdy{margin:8px 0;font-size:15px}.ok{color:#4ade80;font-weight:700}.wait{opacity:.7}button{touch-action:manipulation}button:disabled{opacity:.45;cursor:not-allowed}
+.rdy{margin:8px 0;font-size:15px}.ok{color:#4ade80;font-weight:700}.wait{opacity:.7}button{touch-action:manipulation}.vb{vertical-align:-3px;margin-left:3px;filter:drop-shadow(0 0 3px #1d8cff88)}button:disabled{opacity:.45;cursor:not-allowed}
 button.rdyoff{background:#2e7d32;font-size:18px;min-height:48px;min-width:170px}button.rdyon{background:#1b5e20;border:2px solid #4ade80;font-size:18px;min-height:48px;min-width:170px}.me{outline:2px solid #ffb30088}</style></head><body>
 <div id="top"><b>ARENA 32 ONLINE</b><a href="index.html">← Jogo offline</a><span id="who"></span><button class="g hide" id="blogout">Sair da conta</button></div>
 <div id="toast"></div>
@@ -29,6 +29,15 @@ button.rdyoff{background:#2e7d32;font-size:18px;min-height:48px;min-width:170px}
 
 <div id="home" class="hide">
   <div class="card" id="prof"></div>
+  <div class="card hide" id="admin"><b>Painel do administrador</b> <small style="opacity:.7">(só o ID 00001)</small>
+    <div class="row"><input id="adwho" placeholder="ID (ex.: 00012) ou apelido"><button id="adgive">Dar selo ✔</button><button class="g" id="adtake">Remover selo</button></div>
+    <div id="adlist" style="font-size:13px"></div></div>
+  <div class="card" id="progc"><b>Progressão</b> <small style="opacity:.7">(offline e online são separados)</small><div id="progv">carregando…</div></div>
+  <div class="card"><b>Ranking</b>
+    <div class="row"><button class="g" id="rkoff">Offline</button><button class="g" id="rkon">Online (Battle Royale)</button></div>
+    <div id="rklist" style="font-size:13px"></div>
+  </div>
+  <div class="card hide" id="pview"></div>
   <div class="card"><b>Jogar online</b>
     <div class="row"><button data-mode="br">Battle Royale (até 4 + bots)</button><button data-mode="x1">X1 (1 contra 1)</button><button data-mode="2x2">2X2 (duplas)</button></div>
     <div class="row"><input id="code" maxlength="6" placeholder="CÓDIGO DA SALA" style="text-transform:uppercase"><button class="g" id="bjoin">Entrar na sala</button></div>
@@ -53,6 +62,29 @@ const KEYS = ['a32s', 'a32', 'a32f', 'a32k', 'a32h', 'a32c', 'a32m', 'a32q', 'a3
 const AV = ['😀', '😎', '🤠', '👽', '🤖', '🐱', '🐶', '🦊'];
 let lastToken = '', connecting = false, sb = null, net = null, prof = null, room = null, match = null, friends = [], onlineIds = [], timers = [], keys = {}, aim = 0, firing = false, joy = { x: 0, z: 0 };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// ---- selo verificado: círculo azul com visto branco (SVG, sem imagem externa; cor única para ficar reconhecível em qualquer lugar) ----
+const VB = (n = 16) => '<svg class="vb" width="' + n + '" height="' + n + '" viewBox="0 0 24 24" role="img" aria-label="Verificado"><title>Verificado</title><circle cx="12" cy="12" r="11" fill="#1d8cff" stroke="#8fd0ff" stroke-width="1.2"/><path d="M7 12.5l3.2 3.2L17 8.8" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+let verIds = new Set(), wantLobby = false;
+const vOf = id => !!(room && room.members && room.members.some(m => m.id === id && m.v));
+// ---- painel do administrador (selo "verificado"): a regra de verdade está no banco (admin_set_verified checa o ID 00001) ----
+const isAdmin = p => !!p && !p.guest && p.player_code === '00001';
+async function adminSet(who, val) {
+  if (!isAdmin(prof)) return toast('Apenas o administrador (ID 00001)'); const w = String(who || '').trim(); if (!w) return toast('Digite o ID ou o apelido');
+  const r = await sb.rpc('admin_set_verified', { p_who: w, p_value: !!val }); if (r.error) return toast(r.error.message);
+  toast((val ? 'Selo dado a ' : 'Selo removido de ') + r.data); adminList();
+}
+async function adminList() { if (!isAdmin(prof)) return; const r = await sb.rpc('admin_list_verified'); $('adlist').innerHTML = r.error ? esc(r.error.message) : ((r.data || []).map(p => '<div class="m"><span>' + esc(p.nickname) + VB(14) + ' #' + esc(p.player_code) + '</span></div>').join('') || '<div>Nenhum jogador verificado ainda.</div>'); }
+function renderAdmin() { $('admin').classList.toggle('hide', !isAdmin(prof)); if (!isAdmin(prof)) return; $('adgive').onclick = () => adminSet($('adwho').value, true); $('adtake').onclick = () => adminSet($('adwho').value, false); adminList(); }
+// ---- progressão e rankings: o servidor calcula; esta página só mostra ----
+const rankTxt = r => r && r.ranked ? esc(r.name) : 'sem classificação';
+function sideHtml(t, s) { return '<div class="m"><span><b>' + t + '</b></span><span>Nível ' + s.level + ' · ' + rankTxt(s.rank) + (s.rank.ranked ? ' · ' + s.points + ' pts' + (s.rank.max ? ' · máximo' : ' <small style="opacity:.7">(próximo em ' + s.rank.next + ')</small>') : '') + '</span></div>'; }
+function progHtml(m) { return sideHtml('🎮 Offline', m.off) + sideHtml('🌐 Online (Battle Royale)', m.on); }
+function renderRanking(m) {
+  const row = r => '<div class="m' + (net && net.user && r.id === net.user.id ? ' me' : '') + '" data-pv="' + esc(r.id) + '" style="cursor:pointer"><span>#' + r.pos + ' · ' + esc(r.name) + (r.verified ? VB(14) : '') + '</span><span>Nv ' + r.level + ' · ' + rankTxt(r.rank) + ' · ' + r.points + ' pts</span></div>';
+  $('rklist').innerHTML = '<div><b>Ranking ' + (m.kind === 'offline' ? 'Offline' : 'Online') + '</b> · ' + (m.me ? 'sua posição: #' + m.me.pos : 'você ainda está sem classificação aqui') + '</div>' + (m.rows.map(row).join('') || '<div>Ninguém classificado ainda.</div>') + (m.me && !m.rows.some(r => r.id === m.me.id) ? '<div style="opacity:.6;text-align:center">…</div>' + row(m.me) : '');
+  document.querySelectorAll('#rklist [data-pv]').forEach(b => b.onclick = () => net.send({ t: 'prog_of', id: b.dataset.pv }));
+}
+function renderOther(m) { const p = $('pview'); p.classList.remove('hide'); p.innerHTML = '<div class="row"><b>Perfil' + (m.name ? ': ' + esc(m.name) : '') + '</b>' + (m.verified ? VB(18) : '') + '<button class="g" id="pvx">Fechar</button></div>' + progHtml(m); $('pvx').onclick = () => p.classList.add('hide'); }
 const show = (...ids) => ['auth', 'home', 'room', 'game'].forEach(i => $(i).classList.toggle('hide', !ids.includes(i)));
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', 3500); }
 const local = ['localhost', '127.0.0.1'].includes(location.hostname);
@@ -91,7 +123,7 @@ $('blogout').onclick = async () => { if (sb) await sb.auth.signOut(); onOut(); }
 $('bguest').onclick = () => onSession('guest:Teste' + Math.floor(Math.random() * 900 + 100));
 
 async function onSession(token) {
-  if (connecting || (net && net.ready)) return; connecting = true; lastToken = token;
+  if (connecting || (net && net.ready)) return; connecting = true; lastToken = token; try { sessionStorage.setItem('a32tok', token); } catch (e) { } // o jogo offline (mesma aba) usa para relatar partidas ao servidor
   try {
     setStatus('Conectando ao servidor multiplayer…'); const n = new A32Net(CFG.WS_URL);
     await n.connectRetry(token, { tries: 14, gap: 5000, onStatus: i => { if (i > 0) setStatus('Acordando o servidor… tentativa ' + (i + 1) + ' de 14 (o Render gratuito pode levar até 1 minuto)'); } });
@@ -100,7 +132,7 @@ async function onSession(token) {
     else prof = { nickname: net.user.name, player_code: '-----', avatar: 'a1', level: 1, coins: 0, nickname_set: true, guest: true };
     try { localStorage.setItem('a32p', JSON.stringify({ n: prof.nickname, c: prof.player_code })); } catch (e) { }
     $('who').textContent = prof.nickname + ' #' + prof.player_code; $('blogout').classList.remove('hide');
-    renderProfile(); show('home'); $('ver').textContent = 'online.html v3 · servidor v' + (net.srvVer || '?'); { const rj = new URLSearchParams(location.search).get('room'); if (rj) net.send({ t: 'room_rejoin', code: rj.toUpperCase() }); } // volta da partida 3D timers.push(setInterval(() => { net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); }, 15000)); listFriends();
+    renderProfile(); renderAdmin(); show('home'); net.send({ t: 'prog_me' }); $('ver').textContent = 'online.html v4 · servidor v' + (net.srvVer || '?'); { const rj = new URLSearchParams(location.search).get('room'); if (rj) { wantLobby = true; net.send({ t: 'room_rejoin', code: rj.toUpperCase() }); } } // volta da partida 3D timers.push(setInterval(() => { net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); }, 15000)); listFriends();
   } catch (e) {
     net = null; const bad = /inválido/i.test(e.message);
     setStatus('<b>Não foi possível entrar no multiplayer:</b> ' + esc(e.message) + '<br>' + (bad ? 'O servidor recusou o login: confira <code>SUPABASE_URL</code> (e <code>SUPABASE_JWT_SECRET</code> se o seu projeto usa HS256) nas variáveis do Render.' : 'Confira: (1) o serviço no Render está "Live"; (2) <code>ALLOWED_ORIGINS</code> no Render contém <code>' + esc(location.origin) + '</code>; (3) <code>WS_URL</code> começa com <code>wss://</code>.')); show('auth');
@@ -116,7 +148,7 @@ async function loadProfile() {
 }
 function renderProfile() {
   const p = prof, av = AV[(parseInt(String(p.avatar).replace('a', '')) || 1) - 1] || AV[0];
-  $('prof').innerHTML = '<div class="row"><span style="font-size:38px">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" width="44" height="44" style="border-radius:50%">' : av) + '</span><div><b>' + esc(p.nickname) + '</b> · ID ' + esc(p.player_code) + '<br>Nível ' + (p.level || 1) + ' · 🪙 ' + (p.coins || 0) + '</div></div>'
+  $('prof').innerHTML = '<div class="row"><span style="font-size:38px">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" width="44" height="44" style="border-radius:50%">' : av) + '</span><div><b>' + esc(p.nickname) + '</b>' + (p.verified ? VB(18) : '') + ' · ID ' + esc(p.player_code) + '<br>Nível ' + (p.level || 1) + ' · 🪙 ' + (p.coins || 0) + '</div></div>'
     + (p.guest ? '<div>Convidado de teste local: nada é salvo na nuvem.</div>' : '<div class="row">' + AV.map((a, i) => '<span class="av' + (('a' + (i + 1)) === p.avatar ? ' on' : '') + '" data-av="a' + (i + 1) + '">' + a + '</span>').join('') + '</div>'
       + '<div class="row"><button class="g" id="bnick">Trocar apelido (1.000 moedas)</button><button class="g" id="bpush">Enviar progresso do jogo</button><button class="g" id="bpull">Baixar progresso</button><label class="g" style="padding:8px 12px;border-radius:8px;background:#2a3350">Foto <input id="bph" type="file" accept="image/*" style="display:none"></label></div>');
   document.querySelectorAll('[data-av]').forEach(e => e.onclick = async () => { const r = await sb.rpc('set_avatar', { p_avatar: e.dataset.av }); if (r.error) toast(r.error.message); else { prof.avatar = e.dataset.av; renderProfile(); } });
@@ -147,21 +179,23 @@ async function pullSave(manual) {
   else if (lx > cx) await pushSave();
 }
 // ---- amigos ----
-async function listFriends() { if (!sb || prof.guest) return; const r = await sb.rpc('list_friends'); friends = r.data || []; renderFriends(); net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); }
+async function listFriends() { if (!sb || prof.guest) return; const r = await sb.rpc('list_friends'); friends = r.data || []; renderFriends(); net.presence(friends.filter(f => f.status === 'accepted').map(f => f.uid)); net.send({ t: 'badges', ids: friends.map(f => f.uid) }); }
 function renderFriends() {
-  $('flist').innerHTML = friends.map(f => '<div class="m"><span>' + (onlineIds.includes(f.uid) ? '🟢' : '⚪') + ' ' + esc(f.nickname) + ' #' + esc(f.code) + (f.status === 'pending' ? (f.incoming ? ' · quer ser seu amigo' : ' · pendente') : '') + '</span><span>'
+  $('flist').innerHTML = friends.map(f => '<div class="m"><span>' + (onlineIds.includes(f.uid) ? '🟢' : '⚪') + ' ' + esc(f.nickname) + (verIds.has(f.uid) ? VB(14) : '') + ' #' + esc(f.code) + (f.status === 'pending' ? (f.incoming ? ' · quer ser seu amigo' : ' · pendente') : '') + '</span><span>'
     + (f.status === 'pending' && f.incoming ? '<button data-ac="' + f.fid + '">Aceitar</button> <button class="g" data-rc="' + f.fid + '">Recusar</button>' : '')
-    + (f.status === 'accepted' ? (room ? '<button data-inv="' + f.uid + '">Convidar</button> ' : '') + '<button class="g" data-rm="' + f.fid + '">Remover</button>' : '') + '</span></div>').join('') || '<div>Nenhum amigo ainda.</div>';
+    + (f.status === 'accepted' ? (room ? '<button data-inv="' + f.uid + '">Convidar</button> ' : '') + '<button class="g" data-pv="' + f.uid + '">Perfil</button> <button class="g" data-rm="' + f.fid + '">Remover</button>' : '') + '</span></div>').join('') || '<div>Nenhum amigo ainda.</div>';
   document.querySelectorAll('[data-ac]').forEach(b => b.onclick = async () => { await sb.rpc('respond_friend', { p_id: b.dataset.ac, p_accept: true }); listFriends(); });
   document.querySelectorAll('[data-rc]').forEach(b => b.onclick = async () => { await sb.rpc('respond_friend', { p_id: b.dataset.rc, p_accept: false }); listFriends(); });
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { if (confirm('Remover amigo?')) { await sb.rpc('remove_friend', { p_id: b.dataset.rm }); listFriends(); } });
   document.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => net.invite(b.dataset.inv));
+  document.querySelectorAll('#flist [data-pv]').forEach(b => b.onclick = () => net.send({ t: 'prog_of', id: b.dataset.pv }));
 }
 $('bfs').onclick = async () => {
   if (!sb || prof.guest) return toast('Amigos precisam de conta'); const r = await sb.rpc('search_players', { q: $('fq').value.trim() }); if (r.error) return toast(r.error.message);
   $('fres').innerHTML = (r.data || []).map(p => '<div class="m"><span>' + esc(p.nickname) + ' #' + esc(p.player_code) + ' · nv ' + p.level + '</span><button data-add="' + p.id + '">Adicionar</button></div>').join('') || '<div>Ninguém encontrado.</div>';
   document.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => { const x = await sb.rpc('send_friend_request', { p_target: b.dataset.add }); toast(x.error ? x.error.message : 'Solicitação enviada'); listFriends(); });
 };
+$('rkoff').onclick = () => net && net.send({ t: 'ranking', kind: 'offline' }); $('rkon').onclick = () => net && net.send({ t: 'ranking', kind: 'online' });
 // ---- salas ----
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => net.createRoom(b.dataset.mode));
 $('bjoin').onclick = () => net.join($('code').value);
@@ -169,7 +203,7 @@ const MN = { br: 'Battle Royale', x1: 'X1', '2x2': '2X2' };
 function renderRoomBR() {
   const r = room, me = net.user.id, lead = r.leader === me;
   $('room').innerHTML = '<b>Sala ' + MN[r.mode] + '</b> · código <b style="font-size:22px;letter-spacing:3px">' + r.code + '</b> · ' + r.members.length + '/' + r.max + ' jogadores reais' + (r.mode === 'br' ? ' (bots completam até 32)' : ' (sem bots)')
-    + r.members.map(m => '<div class="m"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.id === me ? ' (você)' : '') + (r.mode !== 'br' ? ' · Equipe ' + (m.team === 0 ? 'A' : 'B') : '') + '</span><span>' + (m.id === me && r.mode !== 'br' ? '<button class="g" data-team="' + (1 - m.team) + '">Trocar lado</button>' : '') + '</span></div>').join('')
+    + r.members.map(m => '<div class="m"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.v ? VB(14) : '') + (m.id === me ? ' (você)' : '') + (r.mode !== 'br' ? ' · Equipe ' + (m.team === 0 ? 'A' : 'B') : '') + '</span><span>' + (m.id === me && r.mode !== 'br' ? '<button class="g" data-team="' + (1 - m.team) + '">Trocar lado</button>' : '') + '</span></div>').join('')
     + '<div class="row">' + (lead ? '<button id="bstart">Iniciar partida</button>' : '<span>Aguardando o líder iniciar…</span>') + '<button class="g" id="bleave">Sair da sala</button></div><div id="cdn"></div><div id="fl2"></div>';
   document.querySelectorAll('[data-team]').forEach(b => b.onclick = () => net.team(Number(b.dataset.team)));
   if ($('bstart')) $('bstart').onclick = () => net.start(); $('bleave').onclick = () => net.leave();
@@ -187,7 +221,7 @@ function mapPrev(cv, id) {
 }
 function renderRoom() { if (room.duel) renderRoomDuel(); else renderRoomBR(); }
 function renderRoomDuel() {
-  const r = room, me = net.user.id, lead = r.leader === me, mine = r.members.find(m => m.id === me) || {}, Wp = A32Mini.WEAPONS, ed = r.status === 'lobby', dis = lead && ed ? '' : ' disabled';
+  const r = room, me = net.user.id, lead = r.leader === me, mine = r.members.find(m => m.id === me) || {}, Wp = A32Mini.WEAPONS, ed = r.status === 'lobby' || r.status === 'ended', dis = lead && ed ? '' : ' disabled';
   const total = r.members.length, ready = r.members.filter(m => m.ready).length, enough = total === r.max, all = enough && ready === total && r.members.every(m => m.connected);
   const need = !enough ? 'Faltam ' + (r.max - total) + ' jogador(es) entrarem na sala' : ready < total ? 'Aguardando ' + (total - ready) + ' jogador(es) ficarem prontos' : 'Todos prontos!';
   $('room').innerHTML = '<b>Sala ' + MN[r.mode] + '</b> · código <b style="font-size:22px;letter-spacing:3px">' + r.code + '</b> · ' + total + '/' + r.max + ' jogadores reais (sem bots) · <b>' + ST[r.status] + '</b>'
@@ -196,7 +230,7 @@ function renderRoomDuel() {
     + '<div class="row">Rounds: <select id="rrd"' + dis + '>' + [1, 2, 3, 4, 5, 6, 7].map(i => '<option value="' + i + '"' + (r.settings.rounds === i ? ' selected' : '') + '>' + i + '</option>').join('') + '</select> <small>(vence quem ganhar a maioria; empate em número par vai para desempate)</small></div>'
     + (lead ? '<small>Se você mudar mapa ou rounds, todos precisam marcar PRONTO de novo.</small>' : '<small>Só o líder muda mapa e rounds.</small>') + '<div class="row">Sua arma: <select id="rwp"' + (ed ? '' : ' disabled') + '>' + Wp.map((w, i) => '<option value="' + i + '"' + (mine.weapon === i ? ' selected' : '') + '>' + w.n + '</option>').join('') + '</select></div></div></div>'
     + '<div class="rdy"><b>Prontos: ' + ready + '/' + r.max + '</b> · ' + need + '</div>'
-    + r.members.map(m => '<div class="m' + (m.id === me ? ' me' : '') + '"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.id === me ? ' (você)' : '') + ' · Equipe ' + (m.team === 0 ? 'A' : 'B') + ' · ' + esc(Wp[m.weapon].n) + (m.connected ? '' : ' · desconectado') + '</span><span>' + (m.ready ? '<span class="ok">✅ PRONTO</span>' : '<span class="wait">⏳ aguardando</span>') + (m.id === me && ed ? ' <button class="g" data-team="' + (1 - m.team) + '">Trocar de lado</button>' : '') + '</span></div>').join('')
+    + r.members.map(m => '<div class="m' + (m.id === me ? ' me' : '') + '"><span>' + (m.leader ? '👑 ' : '') + esc(m.name) + (m.v ? VB(14) : '') + (m.id === me ? ' (você)' : '') + ' · Equipe ' + (m.team === 0 ? 'A' : 'B') + ' · ' + esc(Wp[m.weapon].n) + (m.connected ? '' : ' · desconectado') + '</span><span>' + (m.ready ? '<span class="ok">✅ PRONTO</span>' : '<span class="wait">⏳ aguardando</span>') + (m.id === me && ed ? ' <button class="g" data-team="' + (1 - m.team) + '">Trocar de lado</button>' : '') + '</span></div>').join('')
     + '<div class="row">' + (ed ? '<button id="bready" class="' + (mine.ready ? 'rdyon' : 'rdyoff') + '">' + (mine.ready ? '✅ PRONTO (toque para cancelar)' : '✔ PRONTO') + '</button>' : '')
     + (lead && ed ? '<button id="bstart"' + (all ? '' : ' disabled') + '>Iniciar partida</button><small>' + (all ? 'Todos prontos: pode iniciar!' : 'O início libera quando todos marcarem PRONTO.') + '</small>' : '')
     + (!lead && ed ? '<small>' + (all ? 'Todos prontos: aguardando o líder iniciar…' : 'Marque PRONTO. O líder inicia quando todos estiverem prontos.') + '</small>' : '')
@@ -211,8 +245,9 @@ function renderRoomDuel() {
   renderFriends();
 }
 function bindNet() {
-  net.on('room', m => { room = m.room; if (!match) { renderRoom(); show('room'); } });
-  net.on('left', () => { room = null; match = null; show('home'); });
+  net.on('prog', m => { $('progv').innerHTML = progHtml(m); if (prof && prof.verified !== !!m.verified) { prof.verified = !!m.verified; renderProfile(); renderAdmin(); } }); net.on('badges', m => { verIds = new Set(m.ids || []); renderFriends(); }); net.on('ranking', renderRanking); net.on('prog_of', renderOther);
+  net.on('room', m => { room = m.room; if (wantLobby && m.room.status === 'ended') { wantLobby = false; net.send({ t: 'to_lobby' }); return; } if (m.room.status !== 'ended') wantLobby = false; if (!match) { renderRoom(); show('room'); } });
+  net.on('left', () => { room = null; match = null; show('home'); net.send({ t: 'prog_me' }); });
   net.on('err', m => toast(m.msg || m.code));
   net.on('presence', m => { onlineIds = m.online; renderFriends(); });
   net.on('invite_ok', () => toast('Convite enviado'));
@@ -233,7 +268,7 @@ function onEnd(m) {
   if (!match) return; match.over = true; const r = m.result, me = r.rows.find(x => x.id === net.user.id) || {};
   const win = r.mode === 'br' ? me.place === 1 : me.team === r.winner;
   $('ov').style.display = 'flex'; $('ov').innerHTML = '<h1>' + (win ? '🏆 VITÓRIA' : 'Derrota') + '</h1>' + (r.mode !== 'br' ? '<div>Placar de rodadas: ' + r.rounds[0] + ' x ' + r.rounds[1] + '</div>' : '<div>Sua posição: #' + (me.place || '-') + '</div>')
-    + '<div style="min-width:300px">' + r.rows.map(x => '<div class="m"><span>' + esc(x.name) + (r.mode !== 'br' ? ' (' + (x.team === 0 ? 'A' : 'B') + ')' : '') + '</span><span>☠ ' + x.kills + ' · dano ' + x.dmg + ' · +' + x.xp + ' XP · +' + x.coins + '🪙</span></div>').join('') + '</div>'
+    + '<div style="min-width:300px">' + r.rows.map(x => '<div class="m"><span>' + esc(x.name) + (vOf(x.id) ? VB(14) : '') + (r.mode !== 'br' ? ' (' + (x.team === 0 ? 'A' : 'B') + ')' : '') + '</span><span>☠ ' + x.kills + ' · dano ' + x.dmg + ' · +' + x.xp + ' XP · +' + x.coins + '🪙</span></div>').join('') + '</div>'
     + '<div class="row"><button id="brm">Revanche</button><button class="g" id="bex">Sair</button></div>';
   $('brm').onclick = () => { net.rematch(); $('brm').disabled = true; }; $('bex').onclick = () => { net.leave(); };
   if (sb && prof && !prof.guest) setTimeout(() => loadProfile().then(renderProfile), 1500);

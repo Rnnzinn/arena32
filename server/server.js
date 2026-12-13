@@ -22,7 +22,7 @@ function createServer(o = {}) {
   const originOk = origin => !cfg.origins.length || cfg.origins.includes('*') || cfg.origins.includes(normO(origin));
   const cors = (req, res) => { const og = req.headers.origin; if (og && originOk(og)) { res.setHeader('Access-Control-Allow-Origin', og); res.setHeader('Vary', 'Origin'); res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS'); } };
   const supa = makeSupa({ url: o.supabaseUrl ?? env.SUPABASE_URL, serviceKey: o.serviceKey ?? env.SUPABASE_SERVICE_ROLE_KEY });
-  const rooms = new Rooms({ countdownMs: o.countdownMs ?? 5000, tickMs: o.tickMs ?? 50, loadMs: o.loadMs ?? 45000, graceMs: o.graceMs ?? 30000 }, supa);
+  const rooms = new Rooms({ countdownMs: o.countdownMs ?? 5000, tickMs: o.tickMs ?? 50, loadMs: o.loadMs ?? 45000, graceMs: o.graceMs ?? 30000, brPrep: o.brPrep }, supa);
   const prog = makeProg(supa); rooms.prog = prog; const lastQ = new Map();
   const online = new Map();
 
@@ -94,15 +94,31 @@ function createServer(o = {}) {
       }
       case 'rematch': { const r = rooms.byUser.get(me.id); if (r) r.rematch(me.id); return; }
       case 'in': { const r = rooms.byUser.get(me.id); if (r && r.status === 'playing') { if (r.duelRoom) { if (r.duel) r.duel.input(me.id, m); } else if (r.game) r.game.input(me.id, m); } return; }
+      case 'pick': { const r = rooms.byUser.get(me.id); if (r && r.brRoom && r.game && r.status === 'playing') { const why = r.game.pick(me.id, m.id); if (why) send(c, { t: 'pickr', id: m.id | 0, why }); } return; }
       // ---- salas de duelo (X1 / 2X2): configuração, prontos, reconexão ----
       case 'settings': case 'weapon': case 'ready': case 'cfg': case 'loaded': case 'to_lobby': {
-        const r = rooms.byUser.get(me.id); if (!r || !r.duelRoom) return err(c, 'no_room', 'Isso só vale em salas X1 ou 2X2');
+        const r = rooms.byUser.get(me.id); if (!r || !(r.duelRoom || r.brRoom)) return err(c, 'no_room', 'Isso só vale em salas de partida');
         const e = m.t === 'settings' ? r.setSettings(me.id, m) : m.t === 'weapon' ? r.setWeapon(me.id, m.w) : m.t === 'ready' ? r.setReady(me.id, m.r) : m.t === 'cfg' ? (r.setCfg(me.id, m.cfg), null) : m.t === 'loaded' ? (r.loaded(me.id, m.cfg), null) : (r.toLobby(me.id), null);
         if (e) err(c, e, 'Ação não permitida agora'); return;
       }
       case 'room_rejoin': {
-        const r = rooms.rooms.get(String(m.code || '').toUpperCase()); if (!r || !r.duelRoom || !r.members.has(me.id)) return err(c, 'not_found', 'Sala não encontrada para você');
-        rooms.byUser.set(me.id, r); r.rejoin(me.id, c); return;
+        const code = String(m.code || '').toUpperCase();
+        let r = rooms.rooms.get(code);
+        // A troca de página fecha o WebSocket da sala antes/depois da nova conexão.
+        // Primeiro tenta o código recebido; se ele estiver ausente/desatualizado,
+        // recupera a sala temporariamente vinculada à identidade autenticada.
+        if (!r || !r.members || !r.members.has(me.id)) {
+          const previous = rooms.byUser.get(me.id);
+          if (previous && (previous.duelRoom || previous.brRoom) && previous.members && previous.members.has(me.id)) {
+            r = previous;
+          }
+        }
+        if (!r || !(r.duelRoom || r.brRoom) || !r.members || !r.members.has(me.id))
+          return err(c, 'not_found', 'Sua vaga não foi localizada. Volte à sala online e tente entrar novamente.');
+        rooms.byUser.set(me.id, r);
+        if (!r.rejoin(me.id, c))
+          return err(c, 'not_found', 'Sua vaga expirou. Volte à sala online e entre novamente.');
+        return;
       }
       // ---- progressão e rankings (Etapas 4/5): o servidor calcula; o cliente só pergunta e mostra ----
       case 'prog_me': return send(c, Object.assign({ t: 'prog', id: me.id, name: me.name }, await prog.getFull(me.id, me.name)));

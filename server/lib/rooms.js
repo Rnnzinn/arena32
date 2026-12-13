@@ -9,14 +9,14 @@ class Room {
   constructor(mgr, code, mode, user) {
     this.m = mgr; this.code = code; this.mode = mode; this.leader = user.id; this.members = new Map();
     this.status = 'lobby'; this.game = null; this.votes = new Set(); this.timer = null; this.cd = null;
-    this.add(user);
+    this.brRoom = mode === 'br'; this.add(user);
   }
   cap() { return W.MODES[this.mode].humans; }
   teamMode() { return this.mode !== 'br'; }
   add(u) {
     let team = 0;
     if (this.teamMode()) { const per = this.mode === 'x1' ? 1 : 2, c = [0, 0]; for (const m of this.members.values()) c[m.team]++; team = c[0] < per ? 0 : 1; }
-    this.members.set(u.id, { id: u.id, name: u.name, conn: u.conn, team, connected: true, v: !!u.verified });
+    this.members.set(u.id, { id: u.id, name: u.name, conn: u.conn, team, connected: true, grace: null, v: !!u.verified });
   }
   info() { return { code: this.code, mode: this.mode, leader: this.leader, status: this.status, max: this.cap(), members: [...this.members.values()].map(m => ({ id: m.id, v: !!m.v, name: m.name, team: m.team, leader: m.id === this.leader, connected: m.connected })) }; }
   send(m, obj) { if (m.conn && m.conn.open) m.conn.send(JSON.stringify(obj)); }
@@ -59,7 +59,7 @@ class Room {
     }, this.m.o.tickMs);
   }
   ended(r) {
-    this.status = 'ended'; this.broadcast({ t: 'end', result: r, need: this.need() });
+    this.status = 'ended'; this.result = r; this.broadcast({ t: 'end', result: r, need: this.need() });
     this.push(); this.m.supa.award(r.rows.filter(x => !String(x.id).startsWith('guest_')), r.mode).catch(() => {});
     if (r.mode === 'br' && this.m.prog) this.m.prog.awardBR(r.rows).catch(() => { }); // ranking ONLINE: só Battle Royale
   }
@@ -72,14 +72,48 @@ class Room {
   tryRematch() { if (this.status === 'ended' && this.votes.size >= this.need() && this.need() > 0) { this.status = 'lobby'; this.votes.clear(); const p = this.problem(); if (p) { this.push(); this.broadcast({ t: 'err', code: 'need_players', msg: p }); } else this.countdown(); } }
   leave(id) {
     const m = this.members.get(id); if (!m) return;
-    if (this.game && this.status === 'playing') { this.game.leave(id); m.connected = false; m.conn = null; }
-    else this.members.delete(id);
-    this.votes.delete(id);
-    if (![...this.members.values()].some(x => x.connected)) return this.destroy();
-    if (id === this.leader) this.leader = [...this.members.values()].find(x => x.connected).id;
+    clearTimeout(m.grace); m.grace = null;
+    if (this.game && this.status === 'playing') this.game.leave(id);
+    this.members.delete(id); this.votes.delete(id);
+    if (this.m.byUser.get(id) === this) this.m.byUser.delete(id);
+    if (!this.members.size) return this.destroy();
+    if (id === this.leader) {
+      const n = [...this.members.values()].find(x => x.connected) || [...this.members.values()][0];
+      if (n) this.leader = n.id;
+    }
     this.push(); this.tryRematch();
   }
-  destroy() { clearInterval(this.timer); clearInterval(this.cd); this.m.rooms.delete(this.code); for (const id of this.members.keys()) if (this.m.byUser.get(id) === this) this.m.byUser.delete(id); }
+  disconnect(id, conn) {
+    const m = this.members.get(id);
+    if (!m || m.conn !== conn) return;
+    m.connected = false; m.conn = null;
+    if (this.game) {
+      const p = this.game.get(id);
+      if (p) p.inp = { mx: 0, mz: 0, fire: 0, yaw: p.yaw || 0 };
+    }
+    clearTimeout(m.grace);
+    m.grace = setTimeout(() => { if (!m.connected) this.leave(id); }, this.m.o.graceMs);
+    this.push();
+  }
+  rejoin(id, conn) {
+    const m = this.members.get(id); if (!m) return false;
+    clearTimeout(m.grace); m.grace = null;
+    m.conn = conn; m.connected = true;
+    this.push();
+    if (this.status === 'playing' && this.game) {
+      this.send(m, this.game.startMsg());
+      this.send(m, this.game.snap());
+    } else if (this.status === 'ended' && this.result) {
+      this.send(m, { t: 'end', result: this.result, need: this.need() });
+    }
+    return true;
+  }
+  destroy() {
+    clearInterval(this.timer); clearInterval(this.cd);
+    for (const m of this.members.values()) clearTimeout(m.grace);
+    this.m.rooms.delete(this.code);
+    for (const id of this.members.keys()) if (this.m.byUser.get(id) === this) this.m.byUser.delete(id);
+  }
 }
 
 class Rooms {
@@ -97,6 +131,6 @@ class Rooms {
   }
   leave(id) { const r = this.byUser.get(id); if (!r) return; this.byUser.delete(id); r.leave(id); }
   // queda de conexão: salas de duelo seguram a vaga (reconexão); as demais saem na hora
-  disconnect(id, conn) { const r = this.byUser.get(id); if (!r) return; if (r.duelRoom) r.disconnect(id, conn); else { this.byUser.delete(id); r.leave(id); } }
+  disconnect(id, conn) { const r = this.byUser.get(id); if (!r) return; if (r.duelRoom || r.brRoom) r.disconnect(id, conn); else { this.byUser.delete(id); r.leave(id); } }
 }
 module.exports = { Rooms };

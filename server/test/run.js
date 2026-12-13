@@ -74,6 +74,49 @@ const step = (room, n) => { for (let i = 0; i < n; i++) room.game.step(); };
 
 
 
+  await test('Battle Royale: jogador desconecta e reconecta na mesma partida sem perder progresso', async () => {
+    const a = await new C(S.port).guest('brrejoin');
+    a.send({ t: 'room_create', mode: 'br' });
+    const code = (await a.expect(m => m.t === 'room')).room.code;
+
+    a.send({ t: 'start' });
+    const start1 = await a.expect(m => m.t === 'start');
+
+    const room = S.rooms.rooms.get(code);
+    const game = room.game;
+    const player = game.get('guest_brrejoin');
+
+    assert.ok(player && player.alive, 'jogador iniciou vivo');
+
+    a.close();
+    await a.closed;
+    await sleep(50);
+
+    assert.ok(S.rooms.rooms.has(code), 'sala continua existindo');
+    assert.strictEqual(room.members.get('guest_brrejoin').connected, false);
+    assert.strictEqual(room.members.get('guest_brrejoin').grace !== null, true);
+    assert.strictEqual(game.get('guest_brrejoin'), player, 'jogador não foi removido');
+
+    const b = await new C(S.port).guest('brrejoin');
+    b.send({ t: 'room_rejoin', code });
+
+    const pushed = await b.expect(m => m.t === 'room' && m.room.code === code);
+    assert.ok(pushed.room.members.some(m => m.id === 'guest_brrejoin' && m.connected));
+
+    const start2 = await b.expect(m => m.t === 'start');
+    assert.strictEqual(start2.seed, start1.seed, 'mesma partida e semente');
+
+    const snap = await b.expect(m => m.t === 'snap');
+    assert.strictEqual(snap.t, 'snap');
+    assert.strictEqual(room.game, game, 'mesmo objeto de partida');
+    assert.strictEqual(game.get('guest_brrejoin'), player);
+    assert.strictEqual(room.members.get('guest_brrejoin').connected, true);
+    assert.strictEqual(room.members.get('guest_brrejoin').grace, null);
+
+    b.close();
+    await b.closed;
+    await sleep(30);
+  });
   await test('servidor limita velocidade e valida entradas (anti-teletransporte)', async () => {
     const a = await new C(S.port).guest('sp'); a.send({ t: 'room_create', mode: 'br' }); const code = (await a.expect(m => m.t === 'room')).room.code;
     a.send({ t: 'start' }); await a.expect(m => m.t === 'start'); const room = S.rooms.rooms.get(code), g = room.game, p = g.get('guest_sp'); g.world.obs = [];
